@@ -36,6 +36,7 @@ inline QIcon makeIcon() {
 
 // ---------- График нагрузки ----------
 class GraphWidget : public QWidget {
+    Q_OBJECT
 public:
     explicit GraphWidget(bool autoScale = false, QWidget* p = nullptr) : QWidget(p), auto_(autoScale) {
         setMinimumHeight(70);
