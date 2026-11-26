@@ -8,6 +8,7 @@
 
 #include <QtWidgets>
 #include <QLocalServer>
+#include <QLocalSocket>
 
 // Иконка рисуется кодом (молния на фиолетовом фоне) — отдельных файлов не нужно
 inline QIcon makeIcon() {
