@@ -1,5 +1,5 @@
 ﻿#define AppName "Violet Boost"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 
 [Setup]
 AppId={{B6F0C2B1-6B1A-4C57-9A53-3D3F6A4E5F10}

@@ -1,8 +1,10 @@
 #pragma once
 #include "SystemMonitor.h"
+#include <shellapi.h>
 #include "Optimizer.h"
 #include "Profiles.h"
 #include "Theme.h"
+#include "Crosshair.h"
 
 #include <memory>
 
@@ -10,7 +12,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 
-// Иконка рисуется кодом (молния на фиолетовом фоне) — отдельных файлов не нужно
+// Иконка рисуется кодом (молния на фиолетовом фоне)
 inline QIcon makeIcon() {
     QIcon ic;
     for (int sz : {16, 24, 32, 48, 64, 128, 256}) {
@@ -34,11 +36,59 @@ inline QIcon makeIcon() {
     return ic;
 }
 
+inline void tracking(QWidget* w, qreal px) {
+    QFont f = w->font();
+    f.setLetterSpacing(QFont::AbsoluteSpacing, px);
+    w->setFont(f);
+}
+inline QLabel* tagLabel(const QString& t) {
+    auto* l = new QLabel(t.toUpper());
+    l->setObjectName("tag");
+    tracking(l, 1.4);
+    return l;
+}
+inline QLabel* titleLabel(const QString& t) {
+    auto* l = new QLabel(t.toUpper());
+    l->setObjectName("title");
+    tracking(l, 1.6);
+    return l;
+}
+
+// ---------- Карточка в стиле HUD: срезанные углы и акцентные риски ----------
+class HudCard : public QFrame {
+    Q_OBJECT
+public:
+    explicit HudCard(QWidget* p = nullptr) : QFrame(p) {}
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const qreal c = 12;
+        QPainterPath path;
+        path.moveTo(r.left() + c, r.top());
+        path.lineTo(r.right(), r.top());
+        path.lineTo(r.right(), r.bottom() - c);
+        path.lineTo(r.right() - c, r.bottom());
+        path.lineTo(r.left(), r.bottom());
+        path.lineTo(r.left(), r.top() + c);
+        path.closeSubpath();
+        p.fillPath(path, QColor(pal().card));
+        p.setPen(QPen(QColor(pal().border), 1));
+        p.drawPath(path);
+        p.setPen(QPen(QColor(pal().accent), 2));
+        p.drawLine(QPointF(r.left() + c, r.top()), QPointF(r.left() + c + 28, r.top()));
+        p.drawLine(QPointF(r.right() - c, r.bottom()), QPointF(r.right() - c - 28, r.bottom()));
+    }
+};
+
 // ---------- График нагрузки ----------
 class GraphWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit GraphWidget(bool autoScale = false, QWidget* p = nullptr) : QWidget(p), auto_(autoScale) {
+    explicit GraphWidget(bool autoScale = false, double minMax = 1024, QWidget* p = nullptr)
+        : QWidget(p), auto_(autoScale), minMax_(minMax) {
         setMinimumHeight(70);
     }
     void push(double v, double v2 = -1) {
@@ -55,15 +105,15 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        QRectF r = rect().adjusted(1, 4, -1, -2);
-        p.setPen(QPen(QColor(pal().border), 1));
+        QRectF r = rect().adjusted(2, 6, -4, -2);
+        p.setPen(QPen(QColor(pal().border), 1, Qt::DotLine));
         for (int i = 0; i <= 2; ++i) {
             qreal y = r.top() + r.height() * i / 2.0;
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
         }
         double mx = 100;
         if (auto_) {
-            mx = 1024;
+            mx = minMax_;
             for (double v : d1_) mx = qMax(mx, v);
             for (double v : d2_) mx = qMax(mx, v);
             mx *= 1.15;
@@ -71,12 +121,12 @@ protected:
         auto draw = [&](const QVector<double>& d, QColor c, bool fill) {
             if (d.size() < 2) return;
             QPainterPath path;
-            qreal fx = 0, lx = 0;
+            qreal fx = 0, lx = 0, ly = 0;
             for (int i = 0; i < d.size(); ++i) {
                 qreal x = r.right() - r.width() * (d.size() - 1 - i) / 59.0;
                 qreal y = r.bottom() - r.height() * qBound(0.0, d[i] / mx, 1.0);
                 if (i == 0) { path.moveTo(x, y); fx = x; } else path.lineTo(x, y);
-                lx = x;
+                lx = x; ly = y;
             }
             if (fill) {
                 QPainterPath area = path;
@@ -85,13 +135,16 @@ protected:
                 area.closeSubpath();
                 QLinearGradient g(0, r.top(), 0, r.bottom());
                 QColor c1 = c, c2 = c;
-                c1.setAlpha(110); c2.setAlpha(8);
+                c1.setAlpha(90); c2.setAlpha(4);
                 g.setColorAt(0, c1); g.setColorAt(1, c2);
                 p.fillPath(area, g);
             }
-            p.setPen(QPen(c, 2));
+            p.setPen(QPen(c, 1.6));
             p.setBrush(Qt::NoBrush);
             p.drawPath(path);
+            p.setPen(Qt::NoPen);
+            p.setBrush(c);
+            p.drawEllipse(QPointF(lx, ly), 3, 3);  // точка на конце линии
         };
         draw(d1_, QColor(pal().accent), true);
         draw(d2_, QColor(pal().accentHover).lighter(130), false);
@@ -99,25 +152,23 @@ protected:
 
 private:
     bool auto_;
+    double minMax_;
     QVector<double> d1_, d2_;
 };
 
 // ---------- Карточка метрики ----------
-class MetricCard : public QFrame {
+class MetricCard : public HudCard {
 public:
-    MetricCard(const QString& title, bool autoScale = false, QWidget* p = nullptr) : QFrame(p) {
-        setObjectName("card");
+    MetricCard(const QString& title, bool autoScale = false, double minScale = 1024, QWidget* p = nullptr) : HudCard(p) {
         auto* l = new QVBoxLayout(this);
-        l->setContentsMargins(18, 14, 18, 14);
-        auto* t = new QLabel(title);
-        t->setObjectName("sub");
+        l->setContentsMargins(20, 16, 20, 14);
         value = new QLabel("—");
         value->setObjectName("big");
         detail = new QLabel(" ");
         detail->setObjectName("sub");
         detail->setWordWrap(true);
-        graph = new GraphWidget(autoScale);
-        l->addWidget(t);
+        graph = new GraphWidget(autoScale, minScale);
+        l->addWidget(tagLabel(title));
         l->addWidget(value);
         l->addWidget(detail);
         l->addWidget(graph, 1);
@@ -133,10 +184,12 @@ public:
     MainWindow() {
         setWindowTitle("Violet Boost");
         setWindowIcon(makeIcon());
-        resize(1180, 780);
+        resize(1240, 800);
         QSettings st;
         dark_ = st.value("dark", false).toBool();
         loadProfiles();
+        loadCrosshairs();
+        overlay_ = std::make_unique<CrosshairOverlay>();
 
         auto* central = new QWidget;
         auto* h = new QHBoxLayout(central);
@@ -145,14 +198,20 @@ public:
         h->addWidget(buildSidebar());
         pages_ = new QStackedWidget;
         pages_->addWidget(buildDashboard());
-        pages_->addWidget(buildOptimize());
+        pages_->addWidget(wrapScroll(buildOptimize()));
         pages_->addWidget(buildHardware());
+        pages_->addWidget(wrapScroll(buildCrosshair()));
         h->addWidget(pages_, 1);
         setCentralWidget(central);
 
         opt_ = std::make_unique<Optimizer>([this](const QString& m) { log(m); });
         refreshTheme();
         buildTray();
+
+        // Глобальная клавиша F8 — показать/скрыть прицел
+        hotkey_.onHotkey = [this] { toggleOverlay(); };
+        qApp->installNativeEventFilter(&hotkey_);
+        if (!RegisterHotKey(nullptr, 1, MOD_NOREPEAT, VK_F8)) log("Клавиша F8 занята другой программой — прицел включается кнопкой");
 
         // Второй запуск просто показывает уже работающее окно
         QLocalServer::removeServer("VioletBoostSingleton");
@@ -178,8 +237,11 @@ public:
         watch();
     }
 
-protected:
-public:
+    ~MainWindow() override {
+        UnregisterHotKey(nullptr, 1);
+        qApp->removeNativeEventFilter(&hotkey_);
+    }
+
     bool trayAvailable() const { return tray_ && tray_->isVisible(); }
 
 protected:
@@ -201,7 +263,7 @@ protected:
             opt_->revert();
         }
         e->accept();
-        QTimer::singleShot(0, qApp, &QCoreApplication::quit);  // окно было последним
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
     }
 
 private:
@@ -209,8 +271,18 @@ private:
         WaitCursor() { QGuiApplication::setOverrideCursor(Qt::WaitCursor); }
         ~WaitCursor() { QGuiApplication::restoreOverrideCursor(); }
     };
+    struct SliderRef { QSlider* s; int* v; QLabel* l; };
 
-    // ----- профили -----
+    static QScrollArea* wrapScroll(QWidget* inner) {
+        auto* a = new QScrollArea;
+        a->setWidgetResizable(true);
+        a->setFrameShape(QFrame::NoFrame);
+        a->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        a->setWidget(inner);
+        return a;
+    }
+
+    // ----- профили игр -----
     void loadProfiles() {
         profiles_ = defaultProfiles();
         QSettings st;
@@ -232,30 +304,64 @@ private:
     }
     const Profile& cur() const { return profiles_[qMax(0, profileBox_->currentIndex())]; }
 
+    // ----- прицелы: загрузка/сохранение -----
+    void loadCrosshairs() {
+        xhAll_ = builtinCrosshairs();
+        builtinCount_ = int(xhAll_.size());
+        QSettings st;
+        for (const QString& js : st.value("xh/custom").toStringList()) {
+            auto d = QJsonDocument::fromJson(js.toUtf8());
+            if (d.isObject()) xhAll_.append(Crosshair::fromJson(d.object()));
+        }
+        auto d = QJsonDocument::fromJson(st.value("xh/current").toString().toUtf8());
+        xh_ = d.isObject() ? Crosshair::fromJson(d.object()) : xhAll_.first();
+    }
+    void saveCustomXh() {
+        QStringList l;
+        for (int i = builtinCount_; i < xhAll_.size(); ++i)
+            l << QString::fromUtf8(QJsonDocument(xhAll_[i].toJson()).toJson(QJsonDocument::Compact));
+        QSettings().setValue("xh/custom", l);
+    }
+
     // ----- построение интерфейса -----
     QWidget* buildSidebar() {
         auto* w = new QWidget;
         w->setObjectName("sidebar");
-        w->setFixedWidth(220);
+        w->setFixedWidth(230);
         auto* l = new QVBoxLayout(w);
-        l->setContentsMargins(14, 22, 14, 16);
-        l->setSpacing(6);
-        auto* logo = new QLabel("Violet Boost");
-        logo->setObjectName("title");
+        l->setContentsMargins(12, 24, 12, 16);
+        l->setSpacing(4);
+        auto* logo = new QLabel("VIOLET BOOST");
+        logo->setObjectName("brand");
+        tracking(logo, 2.0);
         l->addWidget(logo);
-        l->addSpacing(16);
+        l->addWidget(tagLabel("game optimizer"));
+        l->addSpacing(22);
         auto* grp = new QButtonGroup(this);
-        const QStringList names = {"Панель", "Оптимизация", "Железо"};
+        const QStringList names = {"Панель", "Оптимизация", "Железо", "Прицелы"};
         for (int i = 0; i < names.size(); ++i) {
-            auto* b = new QPushButton(names[i]);
+            auto* b = new QPushButton(names[i].toUpper());
             b->setObjectName("nav");
             b->setCheckable(true);
             b->setChecked(i == 0);
+            tracking(b, 1.4);
             grp->addButton(b, i);
             l->addWidget(b);
         }
         connect(grp, &QButtonGroup::idClicked, this, [this](int id) { pages_->setCurrentIndex(id); });
         l->addStretch();
+
+        adminLbl_ = new QLabel;
+        adminLbl_->setObjectName("tag");
+        if (isElevated()) {
+            adminLbl_->setText("● ПРАВА АДМИНИСТРАТОРА: ЕСТЬ");
+            adminLbl_->setStyleSheet("color:#34D399;");
+        } else {
+            adminLbl_->setText("● ПРАВА АДМИНИСТРАТОРА: НЕТ");
+            adminLbl_->setStyleSheet("color:#F59E0B;");
+        }
+        l->addWidget(adminLbl_);
+        l->addSpacing(6);
         themeBtn_ = new QPushButton;
         themeBtn_->setObjectName("ghost");
         connect(themeBtn_, &QPushButton::clicked, this, [this] {
@@ -271,23 +377,31 @@ private:
         auto* page = new QWidget;
         page->setObjectName("page");
         auto* v = new QVBoxLayout(page);
-        v->setContentsMargins(28, 24, 28, 24);
-        v->setSpacing(14);
-        auto* t = new QLabel("Мониторинг системы");
-        t->setObjectName("title");
-        v->addWidget(t);
+        v->setContentsMargins(30, 26, 30, 26);
+        v->setSpacing(16);
+        auto* head = new QHBoxLayout;
+        head->addWidget(titleLabel("Мониторинг системы"));
+        head->addStretch();
+        modeLbl_ = tagLabel("режимы: выключены");
+        head->addWidget(modeLbl_);
+        v->addLayout(head);
 
         cpuName_ = SystemMonitor::cpuName();
         auto* grid = new QGridLayout;
-        grid->setSpacing(14);
+        grid->setSpacing(16);
         cpuCard_ = new MetricCard("Процессор");
         gpuCard_ = new MetricCard("Видеокарта");
         ramCard_ = new MetricCard("Оперативная память");
-        netCard_ = new MetricCard("Сеть", true);
+        netCard_ = new MetricCard("Сеть", true, 1024);
+        pingCard_ = new MetricCard("Пинг", true, 60);
         grid->addWidget(cpuCard_, 0, 0);
         grid->addWidget(gpuCard_, 0, 1);
-        grid->addWidget(ramCard_, 1, 0);
-        grid->addWidget(netCard_, 1, 1);
+        grid->addWidget(ramCard_, 0, 2);
+        grid->addWidget(netCard_, 1, 0, 1, 2);
+        grid->addWidget(pingCard_, 1, 2);
+        for (int i = 0; i < 3; ++i) grid->setColumnStretch(i, 1);
+        grid->setRowStretch(0, 1);
+        grid->setRowStretch(1, 1);
         v->addLayout(grid, 1);
         cpuCard_->detail->setText(cpuName_ + "  •  потоков: " + QString::number(QThread::idealThreadCount()));
         gpuCard_->detail->setText(SystemMonitor::gpuName());
@@ -298,17 +412,30 @@ private:
         auto* page = new QWidget;
         page->setObjectName("page");
         auto* v = new QVBoxLayout(page);
-        v->setContentsMargins(28, 24, 28, 24);
+        v->setContentsMargins(30, 26, 30, 26);
         v->setSpacing(14);
-        auto* t = new QLabel("Оптимизация");
-        t->setObjectName("title");
-        v->addWidget(t);
+        v->addWidget(titleLabel("Оптимизация"));
 
-        // профиль
-        auto* pc = new QFrame;
-        pc->setObjectName("card");
+        // предупреждение, если запущено без прав администратора
+        if (!isElevated()) {
+            auto* bn = new HudCard;
+            auto* bl = new QHBoxLayout(bn);
+            bl->setContentsMargins(20, 14, 20, 14);
+            auto* msg = new QLabel("Нет прав администратора — службы, реестр и сеть изменить не получится.");
+            msg->setWordWrap(true);
+            auto* btn = new QPushButton("Перезапустить от администратора");
+            btn->setObjectName("ghost");
+            bl->addWidget(msg, 1);
+            bl->addWidget(btn);
+            connect(btn, &QPushButton::clicked, this, [this] { restartAsAdmin(); });
+            v->addWidget(bn);
+        }
+
+        // профиль игры
+        auto* pc = new HudCard;
         auto* pl = new QGridLayout(pc);
-        pl->setContentsMargins(18, 14, 18, 14);
+        pl->setContentsMargins(20, 16, 20, 16);
+        pl->setVerticalSpacing(10);
         profileBox_ = new QComboBox;
         for (const Profile& p : profiles_) profileBox_->addItem(p.name);
         auto* add = new QPushButton("＋ Добавить игру");
@@ -319,64 +446,68 @@ private:
         pingChk_ = new QCheckBox("Включать режим пинга");
         autoChk_ = new QCheckBox("Автоматически включать при запуске игры и откатывать при выходе");
         autoChk_->setChecked(QSettings().value("auto", true).toBool());
-        auto* lbl = new QLabel("Игровой профиль");
-        lbl->setObjectName("sub");
-        pl->addWidget(lbl, 0, 0, 1, 2);
+        autostartChk_ = new QCheckBox("Запускать вместе с Windows (сразу в трей)");
+        autostartChk_->setChecked(autostartOn());
+        pl->addWidget(tagLabel("Игровой профиль"), 0, 0, 1, 2);
         pl->addWidget(profileBox_, 1, 0);
         pl->addWidget(add, 1, 1);
         pl->addWidget(statusLbl_, 2, 0, 1, 2);
         pl->addWidget(fpsChk_, 3, 0);
         pl->addWidget(pingChk_, 3, 1);
         pl->addWidget(autoChk_, 4, 0, 1, 2);
-        autostartChk_ = new QCheckBox("Запускать вместе с Windows (сразу в трей)");
-        autostartChk_->setChecked(autostartOn());
         pl->addWidget(autostartChk_, 5, 0, 1, 2);
         pl->setColumnStretch(0, 1);
         v->addWidget(pc);
 
         // большие кнопки
         auto* row = new QHBoxLayout;
+        row->setSpacing(14);
         fpsBtn_ = new QPushButton;
         pingBtn_ = new QPushButton;
         for (auto* b : {fpsBtn_, pingBtn_}) {
             b->setObjectName("primary");
-            b->setMinimumHeight(64);
+            b->setMinimumHeight(68);
+            tracking(b, 1.2);
             row->addWidget(b);
         }
         v->addLayout(row);
-        revertBtn_ = new QPushButton("↩  Откатить все изменения");
+        revertBtn_ = new QPushButton("↩  ОТКАТИТЬ ВСЕ ИЗМЕНЕНИЯ");
         revertBtn_->setObjectName("ghost");
         v->addWidget(revertBtn_);
 
-        // фоновые приложения
-        auto* bc = new QFrame;
-        bc->setObjectName("card");
+        // дополнительные опции
+        auto* bc = new HudCard;
         auto* bl = new QVBoxLayout(bc);
-        bl->setContentsMargins(18, 14, 18, 14);
-        auto* bt = new QLabel("Фоновые программы (по одному имени процесса в строке)");
-        bt->setObjectName("sub");
+        bl->setContentsMargins(20, 16, 20, 16);
+        bl->setSpacing(8);
         bgEdit_ = new QPlainTextEdit;
-        bgEdit_->setMaximumHeight(96);
-        bgEdit_->setPlainText(QSettings().value("bg",
-            "OneDrive.exe\nDropbox.exe\nGoogleDriveFS.exe\nTeams.exe\nms-teams.exe\nqbittorrent.exe\nuTorrent.exe\nBitTorrent.exe").toString());
+        bgEdit_->setMaximumHeight(110);
+        bgEdit_->setPlainText(QSettings().value("bg2",
+            "OneDrive.exe\nDropbox.exe\nGoogleDriveFS.exe\nTeams.exe\nms-teams.exe\nqbittorrent.exe\nuTorrent.exe\n"
+            "BitTorrent.exe\nYourPhone.exe\nPhoneExperienceHost.exe\nWidgets.exe\nGameBarPresenceWriter.exe").toString());
         closeChk_ = new QCheckBox("Закрывать вместо понижения приоритета (необратимо)");
-        bl->addWidget(bt);
+        deepChk_ = new QCheckBox("Глубокая настройка сетевой карты: без энергосбережения и модерации прерываний (сеть пропадёт на несколько секунд)");
+        deepChk_->setChecked(QSettings().value("deep", false).toBool());
+        deepChk_->setStyleSheet("");
+        bl->addWidget(tagLabel("Фоновые программы (по одному имени процесса в строке)"));
         bl->addWidget(bgEdit_);
         bl->addWidget(closeChk_);
+        bl->addWidget(deepChk_);
         v->addWidget(bc);
 
         logBox_ = new QPlainTextEdit;
         logBox_->setReadOnly(true);
+        logBox_->setMinimumHeight(150);
         v->addWidget(logBox_, 1);
 
-        // сигналы
         connect(add, &QPushButton::clicked, this, &MainWindow::addGame);
         connect(profileBox_, &QComboBox::currentIndexChanged, this, [this] { syncChecks(); });
         connect(fpsChk_, &QCheckBox::toggled, this, [this](bool on) { setFlag("fps", on); });
         connect(pingChk_, &QCheckBox::toggled, this, [this](bool on) { setFlag("ping", on); });
         connect(autoChk_, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("auto", on); });
-        connect(autostartChk_, &QCheckBox::toggled, this, [this](bool on) { setAutostart(on); });
-        connect(bgEdit_, &QPlainTextEdit::textChanged, this, [this] { QSettings().setValue("bg", bgEdit_->toPlainText()); });
+        connect(autostartChk_, &QCheckBox::toggled, this, [](bool on) { setAutostart(on); });
+        connect(deepChk_, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("deep", on); });
+        connect(bgEdit_, &QPlainTextEdit::textChanged, this, [this] { QSettings().setValue("bg2", bgEdit_->toPlainText()); });
         connect(fpsBtn_, &QPushButton::clicked, this, [this] { toggleMode("fps"); });
         connect(pingBtn_, &QPushButton::clicked, this, [this] { toggleMode("ping"); });
         connect(revertBtn_, &QPushButton::clicked, this, [this] {
@@ -393,13 +524,11 @@ private:
         auto* page = new QWidget;
         page->setObjectName("page");
         auto* v = new QVBoxLayout(page);
-        v->setContentsMargins(28, 24, 28, 24);
+        v->setContentsMargins(30, 26, 30, 26);
         auto* top = new QHBoxLayout;
-        auto* t = new QLabel("Характеристики железа");
-        t->setObjectName("title");
-        auto* r = new QPushButton("Обновить");
+        auto* r = new QPushButton("ОБНОВИТЬ");
         r->setObjectName("ghost");
-        top->addWidget(t);
+        top->addWidget(titleLabel("Характеристики железа"));
         top->addStretch();
         top->addWidget(r);
         v->addLayout(top);
@@ -409,12 +538,206 @@ private:
         return page;
     }
 
-    // ----- логика -----
+    QWidget* buildCrosshair() {
+        auto* page = new QWidget;
+        page->setObjectName("page");
+        auto* v = new QVBoxLayout(page);
+        v->setContentsMargins(30, 26, 30, 26);
+        v->setSpacing(14);
+        v->addWidget(titleLabel("Прицелы"));
+        auto* hint = new QLabel("Прицел рисуется поверх всех окон и не мешает кликам. Включение — клавиша F8 из любого места. "
+                                "В играх он виден только в режиме «Окно» или «Окно без рамки» (в полноэкранном эксклюзивном — нет).");
+        hint->setObjectName("sub");
+        hint->setWordWrap(true);
+        v->addWidget(hint);
+
+        auto* row = new QHBoxLayout;
+        row->setSpacing(16);
+
+        // список пресетов
+        auto* left = new HudCard;
+        left->setFixedWidth(250);
+        auto* ll = new QVBoxLayout(left);
+        ll->setContentsMargins(16, 16, 16, 16);
+        xhList_ = new QListWidget;
+        ll->addWidget(tagLabel("Пресеты"));
+        ll->addWidget(xhList_, 1);
+        row->addWidget(left);
+
+        // предпросмотр + настройки
+        auto* right = new HudCard;
+        auto* rl = new QHBoxLayout(right);
+        rl->setContentsMargins(20, 18, 20, 18);
+        rl->setSpacing(20);
+        preview_ = new CrosshairPreview;
+        preview_->setFixedSize(250, 250);
+        rl->addWidget(preview_, 0, Qt::AlignTop);
+
+        auto* g = new QGridLayout;
+        g->setVerticalSpacing(10);
+        g->setColumnStretch(1, 1);
+        int r = 0;
+        styleBox_ = new QComboBox;
+        styleBox_->addItems({"Крест", "Точка", "Круг", "Т-образный"});
+        auto* sl0 = new QLabel("Стиль");
+        sl0->setObjectName("sub");
+        g->addWidget(sl0, r, 0);
+        g->addWidget(styleBox_, r, 1, 1, 2);
+        ++r;
+        auto addSlider = [&](const QString& name, int lo, int hi, int* val) {
+            auto* lb = new QLabel(name);
+            lb->setObjectName("sub");
+            auto* sl = new QSlider(Qt::Horizontal);
+            sl->setRange(lo, hi);
+            auto* vl = new QLabel;
+            vl->setMinimumWidth(36);
+            vl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            g->addWidget(lb, r, 0);
+            g->addWidget(sl, r, 1);
+            g->addWidget(vl, r, 2);
+            sliders_.append({sl, val, vl});
+            connect(sl, &QSlider::valueChanged, this, [this, val, vl](int x) {
+                *val = x;
+                vl->setText(QString::number(x));
+                xhChanged();
+            });
+            ++r;
+        };
+        addSlider("Размер", 0, 40, &xh_.size);
+        addSlider("Толщина", 1, 10, &xh_.thick);
+        addSlider("Зазор", 0, 30, &xh_.gap);
+        addSlider("Прозрачность", 10, 100, &xh_.opacity);
+        addSlider("Смещение X", -100, 100, &xh_.ox);
+        addSlider("Смещение Y", -100, 100, &xh_.oy);
+
+        colorBtn_ = new QPushButton("ЦВЕТ");
+        colorBtn_->setObjectName("ghost");
+        outlineChk_ = new QCheckBox("Чёрная обводка");
+        dotChk_ = new QCheckBox("Центральная точка");
+        screenBox_ = new QComboBox;
+        for (QScreen* sc : QGuiApplication::screens())
+            screenBox_->addItem(QString("%1  (%2×%3)").arg(sc->name()).arg(sc->size().width()).arg(sc->size().height()));
+        auto* sl1 = new QLabel("Монитор");
+        sl1->setObjectName("sub");
+        g->addWidget(colorBtn_, r, 0);
+        g->addWidget(outlineChk_, r, 1);
+        g->addWidget(dotChk_, r, 2);
+        ++r;
+        g->addWidget(sl1, r, 0);
+        g->addWidget(screenBox_, r, 1, 1, 2);
+        rl->addLayout(g, 1);
+        row->addWidget(right, 1);
+        v->addLayout(row);
+
+        auto* btns = new QHBoxLayout;
+        xhToggleBtn_ = new QPushButton;
+        xhToggleBtn_->setObjectName("primary");
+        xhToggleBtn_->setMinimumHeight(56);
+        tracking(xhToggleBtn_, 1.2);
+        auto* saveBtn = new QPushButton("СОХРАНИТЬ КАК ПРЕСЕТ");
+        saveBtn->setObjectName("ghost");
+        delXhBtn_ = new QPushButton("УДАЛИТЬ ПРЕСЕТ");
+        delXhBtn_->setObjectName("ghost");
+        btns->addWidget(xhToggleBtn_, 2);
+        btns->addWidget(saveBtn, 1);
+        btns->addWidget(delXhBtn_, 1);
+        v->addLayout(btns);
+        v->addStretch();
+
+        fillXhList();
+        connect(xhList_, &QListWidget::currentRowChanged, this, [this](int row) {
+            if (row < 0 || row >= xhAll_.size()) return;
+            xh_ = xhAll_[row];
+            delXhBtn_->setEnabled(row >= builtinCount_);
+            syncXh();
+        });
+        connect(styleBox_, &QComboBox::currentIndexChanged, this, [this](int i) { xh_.style = i; xhChanged(); });
+        connect(outlineChk_, &QCheckBox::toggled, this, [this](bool on) { xh_.outline = on; xhChanged(); });
+        connect(dotChk_, &QCheckBox::toggled, this, [this](bool on) { xh_.dot = on; xhChanged(); });
+        connect(screenBox_, &QComboBox::currentIndexChanged, this, [this] { xhChanged(); });
+        connect(colorBtn_, &QPushButton::clicked, this, [this] {
+            QColor c = QColorDialog::getColor(xh_.color, this, "Цвет прицела");
+            if (c.isValid()) { xh_.color = c; syncXh(); }
+        });
+        connect(xhToggleBtn_, &QPushButton::clicked, this, [this] { toggleOverlay(); });
+        connect(saveBtn, &QPushButton::clicked, this, [this] {
+            bool ok = false;
+            QString name = QInputDialog::getText(this, "Новый пресет", "Название прицела:", QLineEdit::Normal, xh_.name, &ok).trimmed();
+            if (!ok || name.isEmpty()) return;
+            xh_.name = name;
+            int idx = -1;
+            for (int i = builtinCount_; i < xhAll_.size(); ++i) if (xhAll_[i].name == name) idx = i;
+            if (idx >= 0) xhAll_[idx] = xh_; else { xhAll_.append(xh_); idx = int(xhAll_.size()) - 1; }
+            saveCustomXh();
+            fillXhList();
+            xhList_->setCurrentRow(idx);
+        });
+        connect(delXhBtn_, &QPushButton::clicked, this, [this] {
+            int row = xhList_->currentRow();
+            if (row < builtinCount_ || row >= xhAll_.size()) return;
+            xhAll_.removeAt(row);
+            saveCustomXh();
+            fillXhList();
+            xhList_->setCurrentRow(0);
+        });
+        delXhBtn_->setEnabled(false);
+        syncXh();
+        updateOverlayUi();
+        return page;
+    }
+
+    // ----- прицелы: логика -----
+    void fillXhList() {
+        QSignalBlocker b(xhList_);
+        xhList_->clear();
+        for (int i = 0; i < xhAll_.size(); ++i)
+            xhList_->addItem((i >= builtinCount_ ? "★  " : "") + xhAll_[i].name);
+    }
+    void syncXh() {
+        {
+            QSignalBlocker b1(styleBox_), b2(outlineChk_), b3(dotChk_);
+            styleBox_->setCurrentIndex(xh_.style);
+            outlineChk_->setChecked(xh_.outline);
+            dotChk_->setChecked(xh_.dot);
+        }
+        for (const SliderRef& s : sliders_) {
+            QSignalBlocker b(s.s);
+            s.s->setValue(*s.v);
+            s.l->setText(QString::number(*s.v));
+        }
+        colorBtn_->setStyleSheet(QString("QPushButton#ghost { background:%1; color:%2; border:1px solid %3; }")
+                                     .arg(xh_.color.name(), QString(xh_.color.lightness() > 140 ? "#111111" : "#FFFFFF"), pal().border));
+        xhChanged();
+    }
+    QScreen* currentScreen() const {
+        const auto list = QGuiApplication::screens();
+        int i = screenBox_ ? screenBox_->currentIndex() : 0;
+        return (i >= 0 && i < list.size()) ? list[i] : QGuiApplication::primaryScreen();
+    }
+    void xhChanged() {
+        if (preview_) preview_->set(xh_);
+        overlay_->setCrosshair(xh_, currentScreen());
+        QSettings().setValue("xh/current", QString::fromUtf8(QJsonDocument(xh_.toJson()).toJson(QJsonDocument::Compact)));
+    }
+    void toggleOverlay() {
+        overlayOn_ = !overlayOn_;
+        overlay_->setActive(overlayOn_);
+        updateOverlayUi();
+    }
+    void updateOverlayUi() {
+        const QString t = overlayOn_ ? "Скрыть прицел (F8)" : "Показать прицел (F8)";
+        if (xhToggleBtn_) xhToggleBtn_->setText(t.toUpper());
+        if (xhAct_) xhAct_->setText(t);
+    }
+
+    // ----- общая логика -----
     void refreshTheme() {
         qApp->setStyleSheet(applyTheme(dark_));
-        themeBtn_->setText(dark_ ? "☀  Светлая тема" : "🌙  Тёмная тема");
+        themeBtn_->setText(dark_ ? "☀  СВЕТЛАЯ ТЕМА" : "☾  ТЁМНАЯ ТЕМА");
         hwView_->setHtml(hardwareHtml());
+        if (colorBtn_) syncXh();
         for (auto* g : findChildren<GraphWidget*>()) g->update();
+        for (auto* c : findChildren<HudCard*>()) c->update();
     }
 
     void log(const QString& m) {
@@ -422,10 +745,12 @@ private:
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     }
 
-    QStringList bgList() const {
-        QStringList l;
-        for (const QString& s : bgEdit_->toPlainText().split('\n', Qt::SkipEmptyParts)) l << s.trimmed();
-        return l;
+    Optimizer::Options options() const {
+        Optimizer::Options o;
+        for (const QString& s : bgEdit_->toPlainText().split('\n', Qt::SkipEmptyParts)) o.bg << s.trimmed();
+        o.closeBg = closeChk_->isChecked();
+        o.deepNic = deepChk_->isChecked();
+        return o;
     }
 
     void syncChecks() {
@@ -458,19 +783,35 @@ private:
         if (opt_->isOn(mode)) {
             opt_->revert(mode);
         } else {
-            if (mode == "fps") opt_->applyFps(bgList(), closeChk_->isChecked());
-            else opt_->applyPing(bgList(), closeChk_->isChecked());
+            if (mode == "fps") opt_->applyFps(options());
+            else opt_->applyPing(options());
             opt_->boostGame(cur().exes);
         }
         updateButtons();
     }
 
     void updateButtons() {
-        fpsBtn_->setText(opt_->isOn("fps") ? "Выключить режим FPS" : "⚡  Режим FPS");
-        pingBtn_->setText(opt_->isOn("ping") ? "Выключить режим пинга" : "📶  Режим пинга");
+        const bool f = opt_->isOn("fps"), p = opt_->isOn("ping");
+        fpsBtn_->setText(f ? "ВЫКЛЮЧИТЬ РЕЖИМ FPS" : "⚡  РЕЖИМ FPS");
+        pingBtn_->setText(p ? "ВЫКЛЮЧИТЬ РЕЖИМ ПИНГА" : "📶  РЕЖИМ ПИНГА");
         if (fpsAct_) {
-            fpsAct_->setText(opt_->isOn("fps") ? "Выключить режим FPS" : "Включить режим FPS");
-            pingAct_->setText(opt_->isOn("ping") ? "Выключить режим пинга" : "Включить режим пинга");
+            fpsAct_->setText(f ? "Выключить режим FPS" : "Включить режим FPS");
+            pingAct_->setText(p ? "Выключить режим пинга" : "Включить режим пинга");
+        }
+        if (modeLbl_) modeLbl_->setText(QString("FPS: %1   •   ПИНГ: %2").arg(QString(f ? "ВКЛ" : "ВЫКЛ"), QString(p ? "ВКЛ" : "ВЫКЛ")));
+    }
+
+    // Перезапуск с запросом UAC (нужен, если приложение запущено без прав администратора)
+    void restartAsAdmin() {
+        opt_->revert();
+        server_->close();  // чтобы новый экземпляр не принял нас за «уже запущенный»
+        wchar_t path[MAX_PATH];
+        GetModuleFileNameW(nullptr, path, MAX_PATH);
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"runas", path, L"", nullptr, SW_SHOWNORMAL)) > 32) {
+            quitting_ = true;
+            qApp->quit();
+        } else {
+            server_->listen("VioletBoostSingleton");  // пользователь отказал в UAC
         }
     }
 
@@ -495,8 +836,8 @@ private:
             const Profile p = profiles_[found];
             log("Обнаружена игра: " + p.name);
             WaitCursor w;
-            if (p.fps && !opt_->isOn("fps")) opt_->applyFps(bgList(), closeChk_->isChecked());
-            if (p.ping && !opt_->isOn("ping")) opt_->applyPing(bgList(), closeChk_->isChecked());
+            if (p.fps && !opt_->isOn("fps")) opt_->applyFps(options());
+            if (p.ping && !opt_->isOn("ping")) opt_->applyPing(options());
             opt_->boostGame(p.exes);
             updateButtons();
             if (tray_) tray_->showMessage("Violet Boost", "Игра: " + p.name + " — режимы включены", QSystemTrayIcon::Information, 3000);
@@ -515,9 +856,11 @@ private:
         const bool visibleNow = isVisible() && !isMinimized();
         monTimer_.setInterval(visibleNow ? 1000 : 3000);  // в фоне опрашиваем реже
         if (tray_)
-            tray_->setToolTip(QString("Violet Boost\nCPU %1%  •  GPU %2%  •  RAM %3%")
-                                  .arg(s.cpu, 0, 'f', 0).arg(s.gpu, 0, 'f', 0).arg(s.ram, 0, 'f', 0));
+            tray_->setToolTip(QString("Violet Boost\nCPU %1%  •  GPU %2%  •  RAM %3%  •  пинг %4")
+                                  .arg(s.cpu, 0, 'f', 0).arg(s.gpu, 0, 'f', 0).arg(s.ram, 0, 'f', 0)
+                                  .arg(s.ping >= 0 ? QString::number(s.ping, 'f', 0) + " мс" : QString("—")));
         if (!visibleNow) return;
+
         cpuCard_->value->setText(QString::number(s.cpu, 'f', 0) + " %");
         cpuCard_->graph->push(s.cpu);
 
@@ -536,6 +879,16 @@ private:
         netCard_->value->setText("↓ " + fmtRate(s.down));
         netCard_->detail->setText("↑ " + fmtRate(s.up));
         netCard_->graph->push(s.down, s.up);
+
+        if (s.ping >= 0) {
+            pingCard_->value->setText(QString::number(s.ping, 'f', 0) + " мс");
+            pingCard_->graph->push(s.ping);
+        } else {
+            pingCard_->value->setText("—");
+            pingCard_->graph->push(0);
+        }
+        pingCard_->detail->setText(QString("джиттер %1 мс  •  потери %2 %  •  до 1.1.1.1")
+                                       .arg(s.jitter, 0, 'f', 1).arg(s.loss, 0, 'f', 0));
     }
 
     // ----- трей -----
@@ -548,6 +901,7 @@ private:
         pingAct_ = menu->addAction("Включить режим пинга");
         auto* rev = menu->addAction("Откатить все изменения");
         menu->addSeparator();
+        xhAct_ = menu->addAction("Показать прицел (F8)");
         auto* autoAct = menu->addAction("Автоопределение игр");
         autoAct->setCheckable(true);
         autoAct->setChecked(autoChk_->isChecked());
@@ -562,6 +916,7 @@ private:
         connect(fpsAct_, &QAction::triggered, this, [this] { toggleMode("fps"); });
         connect(pingAct_, &QAction::triggered, this, [this] { toggleMode("ping"); });
         connect(rev, &QAction::triggered, this, [this] { revertBtn_->click(); });
+        connect(xhAct_, &QAction::triggered, this, [this] { toggleOverlay(); });
         connect(autoAct, &QAction::toggled, autoChk_, &QCheckBox::setChecked);
         connect(autoChk_, &QCheckBox::toggled, autoAct, &QAction::setChecked);
         connect(startAct, &QAction::toggled, autostartChk_, &QCheckBox::setChecked);
@@ -570,6 +925,7 @@ private:
             quitting_ = true;
             WaitCursor w;
             opt_->revert();
+            overlay_->setActive(false);
             tray_->hide();
             qApp->quit();
         });
@@ -578,6 +934,7 @@ private:
         });
         tray_->setToolTip("Violet Boost");
         tray_->show();
+        updateOverlayUi();
     }
 
     void showFromTray() {
@@ -605,24 +962,33 @@ private:
     }
 
     // ----- данные -----
-    QSystemTrayIcon* tray_ = nullptr;
-    QAction *fpsAct_ = nullptr, *pingAct_ = nullptr;
-    QLocalServer* server_ = nullptr;
-    QCheckBox* autostartChk_ = nullptr;
-    bool quitting_ = false, hintShown_ = false;
-    bool dark_ = false, engaged_ = false;
+    bool dark_ = false, engaged_ = false, quitting_ = false, hintShown_ = false, overlayOn_ = false;
     std::unique_ptr<Optimizer> opt_;
+    std::unique_ptr<CrosshairOverlay> overlay_;
+    HotkeyFilter hotkey_;
     SystemMonitor mon_;
     QTimer monTimer_, watchTimer_;
     QList<Profile> profiles_;
     QString cpuName_;
 
+    QList<Crosshair> xhAll_;
+    Crosshair xh_;
+    int builtinCount_ = 0;
+    QList<SliderRef> sliders_;
+
+    QSystemTrayIcon* tray_ = nullptr;
+    QAction *fpsAct_ = nullptr, *pingAct_ = nullptr, *xhAct_ = nullptr;
+    QLocalServer* server_ = nullptr;
     QStackedWidget* pages_ = nullptr;
     QPushButton *themeBtn_ = nullptr, *fpsBtn_ = nullptr, *pingBtn_ = nullptr, *revertBtn_ = nullptr;
-    QComboBox* profileBox_ = nullptr;
-    QCheckBox *fpsChk_ = nullptr, *pingChk_ = nullptr, *autoChk_ = nullptr, *closeChk_ = nullptr;
-    QLabel* statusLbl_ = nullptr;
+    QPushButton *colorBtn_ = nullptr, *xhToggleBtn_ = nullptr, *delXhBtn_ = nullptr;
+    QComboBox *profileBox_ = nullptr, *styleBox_ = nullptr, *screenBox_ = nullptr;
+    QCheckBox *fpsChk_ = nullptr, *pingChk_ = nullptr, *autoChk_ = nullptr, *autostartChk_ = nullptr;
+    QCheckBox *closeChk_ = nullptr, *deepChk_ = nullptr, *outlineChk_ = nullptr, *dotChk_ = nullptr;
+    QLabel *statusLbl_ = nullptr, *adminLbl_ = nullptr, *modeLbl_ = nullptr;
     QPlainTextEdit *bgEdit_ = nullptr, *logBox_ = nullptr;
     QTextBrowser* hwView_ = nullptr;
-    MetricCard *cpuCard_ = nullptr, *gpuCard_ = nullptr, *ramCard_ = nullptr, *netCard_ = nullptr;
+    QListWidget* xhList_ = nullptr;
+    CrosshairPreview* preview_ = nullptr;
+    MetricCard *cpuCard_ = nullptr, *gpuCard_ = nullptr, *ramCard_ = nullptr, *netCard_ = nullptr, *pingCard_ = nullptr;
 };

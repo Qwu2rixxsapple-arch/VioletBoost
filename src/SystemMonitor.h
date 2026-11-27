@@ -3,10 +3,14 @@
 #include <windows.h>
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
+#include <icmpapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 
+#include <atomic>
+#include <cmath>
 #include <map>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -38,9 +42,60 @@ inline QString regStr(const QString& path, const QString& key) {
     return s.value(key).toString().trimmed();
 }
 
+// Фоновый замер пинга до 1.1.1.1 (ICMP): задержка, джиттер, потери за последние ~40 замеров
+class PingProbe {
+public:
+    PingProbe() { th_ = std::thread([this] { loop(); }); }
+    ~PingProbe() {
+        run_ = false;
+        if (th_.joinable()) th_.join();
+    }
+    double last() const { return last_; }
+    double jitter() const { return jit_; }
+    double loss() const { return loss_; }
+
+private:
+    void loop() {
+        HANDLE h = IcmpCreateFile();
+        if (h == INVALID_HANDLE_VALUE) return;
+        const IPAddr ip = inet_addr("1.1.1.1");
+        char payload[32] = {0};
+        char reply[256];
+        double prev = -1;
+        int hist[40] = {0}, idx = 0, cnt = 0, lost = 0;
+        while (run_) {
+            DWORD n = IcmpSendEcho(h, ip, payload, sizeof(payload), nullptr, reply, sizeof(reply), 1000);
+            bool ok = false;
+            double ms = 0;
+            if (n > 0) {
+                const ICMP_ECHO_REPLY* r = reinterpret_cast<const ICMP_ECHO_REPLY*>(reply);
+                if (r->Status == IP_SUCCESS) { ok = true; ms = r->RoundTripTime; }
+            }
+            if (cnt < 40) ++cnt; else lost -= hist[idx];
+            hist[idx] = ok ? 0 : 1;
+            lost += hist[idx];
+            idx = (idx + 1) % 40;
+            loss_ = 100.0 * lost / cnt;
+            if (ok) {
+                last_ = ms;
+                if (prev >= 0) jit_ = jit_ * 0.8 + 0.2 * std::fabs(ms - prev);
+                prev = ms;
+            } else {
+                last_ = -1;
+            }
+            for (int i = 0; i < 10 && run_; ++i) Sleep(100);
+        }
+        IcmpCloseHandle(h);
+    }
+    std::atomic<bool> run_{true};
+    std::atomic<double> last_{-1}, jit_{0}, loss_{0};
+    std::thread th_;
+};
+
 class SystemMonitor {
 public:
     struct Sample {
+        double ping = -1, jitter = 0, loss = 0;
         double cpu = 0, gpu = 0, ram = 0, down = 0, up = 0;
         quint64 ramUsed = 0, ramTotal = 0, vramUsed = 0;
     };
@@ -69,6 +124,10 @@ public:
             s.cpu = qBound(0.0, 100.0 * (dt - di) / dt, 100.0);
         }
         prevTotal_ = total; prevIdle_ = idle;
+
+        s.ping = ping_.last();
+        s.jitter = ping_.jitter();
+        s.loss = ping_.loss();
 
         // RAM
         MEMORYSTATUSEX m{};
@@ -151,6 +210,7 @@ private:
 
     PDH_HQUERY q_ = nullptr;
     PDH_HCOUNTER gpuC_ = nullptr, vramC_ = nullptr;
+    PingProbe ping_;
     quint64 prevTotal_ = 0, prevIdle_ = 0, prevTick_ = 0, prevIn_ = 0, prevOut_ = 0;
 };
 
