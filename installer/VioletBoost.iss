@@ -35,7 +35,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\VioletBoost.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\VioletBoost.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\VioletBoost.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\VioletBoost.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 Filename: "schtasks"; Parameters: "/Delete /TN VioletBoost /F"; Flags: runhidden; RunOnceId: "DelAutostart"
