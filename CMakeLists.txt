@@ -21,7 +21,7 @@ target_compile_definitions(VioletBoost PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 target_link_libraries(VioletBoost PRIVATE
     Qt6::Widgets Qt6::Network
-    iphlpapi pdh psapi advapi32 user32 ws2_32)
+    iphlpapi pdh psapi advapi32 user32 shell32 ws2_32)
 
 if(MSVC)
     # UTF-8 исходники (русские строки) + запрос прав администратора при запуске
