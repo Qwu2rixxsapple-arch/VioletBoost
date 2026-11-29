@@ -1,6 +1,6 @@
 @echo off
 rem Usage: build.bat C:\Qt\6.8.0\msvc2022_64
-rem Produces: dist\ (portable folder), VioletBoost-portable.zip and, if Inno Setup is installed, installer_out\VioletBoost-Setup.exe
+rem Produces: dist\ (portable folder), 2RXOptimizer-portable.zip and, if Inno Setup is installed, installer_out\2RXOptimizer-Setup.exe
 setlocal
 set QT=%~1
 if "%QT%"=="" set QT=%QTDIR%
@@ -11,16 +11,16 @@ cmake --build build --config Release || exit /b 1
 
 if exist dist rmdir /s /q dist
 mkdir dist
-copy /y build\Release\VioletBoost.exe dist\ >nul
-"%QT%\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --compiler-runtime dist\VioletBoost.exe || exit /b 1
+copy /y build\Release\2RXOptimizer.exe dist\ >nul
+"%QT%\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --compiler-runtime dist\2RXOptimizer.exe || exit /b 1
 
-powershell -NoProfile -Command "Compress-Archive -Path dist\* -DestinationPath VioletBoost-portable.zip -Force"
+powershell -NoProfile -Command "Compress-Archive -Path dist\* -DestinationPath 2RXOptimizer-portable.zip -Force"
 
 set ISCC="%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist %ISCC% (
-  %ISCC% installer\VioletBoost.iss || exit /b 1
-  echo Installer: installer_out\VioletBoost-Setup.exe
+  %ISCC% installer\2RXOptimizer.iss || exit /b 1
+  echo Installer: installer_out\2RXOptimizer-Setup.exe
 ) else (
-  echo Inno Setup not found - installer skipped. Portable build is in dist\ and VioletBoost-portable.zip
+  echo Inno Setup not found - installer skipped. Portable build is in dist\ and 2RXOptimizer-portable.zip
 )
 echo Done.
