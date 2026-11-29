@@ -8,6 +8,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -50,6 +51,10 @@ public:
 
     // Запуск системной утилиты без окна консоли
     static int sh(const QString& prog, const QStringList& args, QString* out = nullptr) { return run(prog, args, out); }
+
+    // Для Tweaks Center
+    static QList<QNetworkInterface> physical() { return physicalIfaces(); }
+    static QString stateDir() { return QFileInfo(pickStateFile()).absolutePath(); }
 
     bool isOn(const QString& mode) const { return modes_.contains(mode); }
     bool hasPending() const { return !undo_.isEmpty() || !modes_.isEmpty(); }
@@ -236,7 +241,7 @@ private:
         bool had = s.contains(name);
         qint64 old = had ? s.value(name).toLongLong() : 0;
         if (had && quint32(old) == val) return;
-        s.setValue(name, val);
+        s.setValue(name, qint32(val));  // DWORD пишем как знаковое 32-битное
         s.sync();
         if (s.status() != QSettings::NoError) { log_("  ✖ Нет доступа к реестру: " + name); return; }
         push({{"t", "reg"}, {"path", path}, {"name", name}, {"had", had}, {"old", old}});
@@ -419,7 +424,7 @@ private:
             log_("  • Запущена служба " + r["name"].toString());
         } else if (t == "reg") {
             QSettings s(r["path"].toString(), QSettings::NativeFormat);
-            if (r["had"].toBool()) s.setValue(r["name"].toString(), quint32(r["old"].toInteger()));
+            if (r["had"].toBool()) s.setValue(r["name"].toString(), qint32(quint32(r["old"].toInteger())));
             else s.remove(r["name"].toString());
             s.sync();
             log_("  • Реестр восстановлен: " + r["name"].toString());
@@ -477,7 +482,7 @@ private:
     static QString pickStateFile() {
         QStringList dirs;
         const QString pd = qEnvironmentVariable("ProgramData");
-        if (!pd.isEmpty()) dirs << pd + "/VioletBoost";
+        if (!pd.isEmpty()) dirs << pd + "/2RXOptimizer";
         dirs << QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
         for (const QString& d : dirs) {
             if (!QDir().mkpath(d)) continue;
@@ -494,7 +499,16 @@ private:
         if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) f.write(QJsonDocument(o).toJson());
     }
     void load() {
-        QFile f(stateFile_);
+        loadFrom(stateFile_);
+        // журнал старой версии (Violet Boost): подхватываем незавершённые изменения и удаляем файл
+        const QString pd = qEnvironmentVariable("ProgramData");
+        if (!pd.isEmpty()) {
+            const QString legacy = pd + "/VioletBoost/state.json";
+            if (QFile::exists(legacy)) { loadFrom(legacy); QFile::remove(legacy); }
+        }
+    }
+    void loadFrom(const QString& path) {
+        QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return;
         QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
         for (const QJsonValue& v : o["undo"].toArray()) if (valid(v.toObject())) undo_.append(v);

@@ -5,83 +5,15 @@
 #include "Profiles.h"
 #include "Theme.h"
 #include "Crosshair.h"
+#include "Widgets.h"
+#include "Tweaks.h"
+#include "TweaksPage.h"
 
 #include <memory>
 
 #include <QtWidgets>
 #include <QLocalServer>
 #include <QLocalSocket>
-
-// Иконка рисуется кодом (молния на фиолетовом фоне)
-inline QIcon makeIcon() {
-    QIcon ic;
-    for (int sz : {16, 24, 32, 48, 64, 128, 256}) {
-        QPixmap pm(sz, sz);
-        pm.fill(Qt::transparent);
-        QPainter p(&pm);
-        p.setRenderHint(QPainter::Antialiasing);
-        QLinearGradient g(0, 0, sz, sz);
-        g.setColorAt(0, QColor("#A78BFA"));
-        g.setColorAt(1, QColor("#6D28D9"));
-        p.setPen(Qt::NoPen);
-        p.setBrush(g);
-        p.drawRoundedRect(QRectF(0, 0, sz, sz), sz * 0.24, sz * 0.24);
-        const double pts[6][2] = {{.56, .12}, {.26, .56}, {.46, .56}, {.40, .88}, {.74, .40}, {.54, .40}};
-        QPolygonF b;
-        for (auto& q : pts) b << QPointF(q[0] * sz, q[1] * sz);
-        p.setBrush(Qt::white);
-        p.drawPolygon(b);
-        ic.addPixmap(pm);
-    }
-    return ic;
-}
-
-inline void tracking(QWidget* w, qreal px) {
-    QFont f = w->font();
-    f.setLetterSpacing(QFont::AbsoluteSpacing, px);
-    w->setFont(f);
-}
-inline QLabel* tagLabel(const QString& t) {
-    auto* l = new QLabel(t.toUpper());
-    l->setObjectName("tag");
-    tracking(l, 1.4);
-    return l;
-}
-inline QLabel* titleLabel(const QString& t) {
-    auto* l = new QLabel(t.toUpper());
-    l->setObjectName("title");
-    tracking(l, 1.6);
-    return l;
-}
-
-// ---------- Карточка в стиле HUD: срезанные углы и акцентные риски ----------
-class HudCard : public QFrame {
-    Q_OBJECT
-public:
-    explicit HudCard(QWidget* p = nullptr) : QFrame(p) {}
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        const qreal c = 12;
-        QPainterPath path;
-        path.moveTo(r.left() + c, r.top());
-        path.lineTo(r.right(), r.top());
-        path.lineTo(r.right(), r.bottom() - c);
-        path.lineTo(r.right() - c, r.bottom());
-        path.lineTo(r.left(), r.bottom());
-        path.lineTo(r.left(), r.top() + c);
-        path.closeSubpath();
-        p.fillPath(path, QColor(pal().card));
-        p.setPen(QPen(QColor(pal().border), 1));
-        p.drawPath(path);
-        p.setPen(QPen(QColor(pal().accent), 2));
-        p.drawLine(QPointF(r.left() + c, r.top()), QPointF(r.left() + c + 28, r.top()));
-        p.drawLine(QPointF(r.right() - c, r.bottom()), QPointF(r.right() - c - 28, r.bottom()));
-    }
-};
 
 // ---------- График нагрузки ----------
 class GraphWidget : public QWidget {
@@ -91,6 +23,7 @@ public:
         : QWidget(p), auto_(autoScale), minMax_(minMax) {
         setMinimumHeight(70);
     }
+    void setFill(bool f) { fill_ = f; update(); }
     void push(double v, double v2 = -1) {
         d1_.append(v);
         if (d1_.size() > 60) d1_.removeFirst();
@@ -146,12 +79,13 @@ protected:
             p.setBrush(c);
             p.drawEllipse(QPointF(lx, ly), 3, 3);  // точка на конце линии
         };
-        draw(d1_, QColor(pal().accent), true);
+        draw(d1_, QColor(pal().accent), fill_);
         draw(d2_, QColor(pal().accentHover).lighter(130), false);
     }
 
 private:
     bool auto_;
+    bool fill_ = true;
     double minMax_;
     QVector<double> d1_, d2_;
 };
@@ -177,18 +111,73 @@ public:
     GraphWidget* graph;
 };
 
+// ---------- Карточка пинга: значение, статус, джиттер, потери, график ----------
+class PingCard : public HudCard {
+public:
+    explicit PingCard(QWidget* p = nullptr) : HudCard(p) {
+        auto* l = new QVBoxLayout(this);
+        l->setContentsMargins(20, 16, 20, 14);
+        l->setSpacing(4);
+        auto* top = new QHBoxLayout;
+        top->addWidget(tagLabel("Пинг"));
+        top->addStretch();
+        chip_ = new QLabel;
+        top->addWidget(chip_);
+        l->addLayout(top);
+        value_ = new QLabel("—");
+        value_->setObjectName("big");
+        l->addWidget(value_);
+        stats_ = new QLabel(" ");
+        stats_->setObjectName("sub");
+        l->addWidget(stats_);
+        graph_ = new GraphWidget(true, 100);
+        graph_->setFill(false);
+        l->addWidget(graph_, 1);
+        auto* srv = new QLabel("Сервер проверки: 1.1.1.1 (Cloudflare), ICMP");
+        srv->setObjectName("sub");
+        srv->setWordWrap(true);
+        l->addWidget(srv);
+        setChip(chip_, "Измерение…", QColor("#9CA3AF"));
+    }
+    void setValues(double ping, double jitter, double loss) {
+        QString st;
+        QColor c;
+        const bool started = (ping >= 0) || loss > 0;
+        if (!started) { st = "Измерение…"; c = QColor("#9CA3AF"); }
+        else if (ping < 0) { st = loss >= 99 ? "Нет ответа" : "Потеря пакета"; c = QColor("#F87171"); }
+        else if (loss >= 5) { st = "Нестабильно"; c = QColor("#FBBF24"); }
+        else if (ping < 40) { st = "Отлично"; c = QColor("#34D399"); }
+        else if (ping < 80) { st = "Хорошо"; c = QColor("#6EE7B7"); }
+        else if (ping < 150) { st = "Средне"; c = QColor("#FBBF24"); }
+        else { st = "Высокий"; c = QColor("#F87171"); }
+        setChip(chip_, st, c);
+        value_->setText(ping >= 0 ? QString::number(ping, 'f', 0) + " мс" : QString("—"));
+        stats_->setText(QString("Джиттер %1 мс   •   Потери %2 %").arg(jitter, 0, 'f', 1).arg(loss, 0, 'f', 0));
+        graph_->push(ping >= 0 ? ping : 0);
+    }
+
+private:
+    QLabel *chip_, *value_, *stats_;
+    GraphWidget* graph_;
+};
+
 // ---------- Главное окно ----------
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow() {
-        setWindowTitle("Violet Boost");
+        setWindowTitle("2RX Optimizer");
         setWindowIcon(makeIcon());
         resize(1240, 800);
         QSettings st;
         dark_ = st.value("dark", false).toBool();
+        intervalMs_ = qBound(500, st.value("interval", 1000).toInt(), 10000);
         loadProfiles();
         loadCrosshairs();
+        if (!st.value("migratedTask", false).toBool()) {  // автозапуск старой версии (Violet Boost) заменён новым
+            Optimizer::sh("schtasks", {"/Delete", "/TN", "VioletBoost", "/F"});
+            st.setValue("migratedTask", true);
+        }
         overlay_ = std::make_unique<CrosshairOverlay>();
 
         auto* central = new QWidget;
@@ -197,10 +186,14 @@ public:
         h->setSpacing(0);
         h->addWidget(buildSidebar());
         pages_ = new QStackedWidget;
+        tweaks_ = std::make_unique<TweakEngine>();
         pages_->addWidget(buildDashboard());
         pages_->addWidget(wrapScroll(buildOptimize()));
+        tweaksPage_ = new TweaksPage(tweaks_.get());
+        pages_->addWidget(tweaksPage_);
         pages_->addWidget(buildHardware());
         pages_->addWidget(wrapScroll(buildCrosshair()));
+        pages_->addWidget(wrapScroll(buildSettings()));
         h->addWidget(pages_, 1);
         setCentralWidget(central);
 
@@ -214,9 +207,9 @@ public:
         if (!RegisterHotKey(nullptr, 1, MOD_NOREPEAT, VK_F8)) log("Клавиша F8 занята другой программой — прицел включается кнопкой");
 
         // Второй запуск просто показывает уже работающее окно
-        QLocalServer::removeServer("VioletBoostSingleton");
+        QLocalServer::removeServer("RX2OptimizerSingleton");
         server_ = new QLocalServer(this);
-        server_->listen("VioletBoostSingleton");
+        server_->listen("RX2OptimizerSingleton");
         connect(server_, &QLocalServer::newConnection, this, [this] {
             while (QLocalSocket* c = server_->nextPendingConnection()) c->deleteLater();
             showFromTray();
@@ -231,7 +224,7 @@ public:
 
         connect(&monTimer_, &QTimer::timeout, this, &MainWindow::tick);
         connect(&watchTimer_, &QTimer::timeout, this, &MainWindow::watch);
-        monTimer_.start(1000);
+        monTimer_.start(intervalMs_);
         watchTimer_.start(2000);
         tick();
         watch();
@@ -253,7 +246,7 @@ protected:
             e->ignore();
             if (!hintShown_) {
                 hintShown_ = true;
-                tray_->showMessage("Violet Boost", "Приложение продолжает работать в трее. Выход — через меню значка.",
+                tray_->showMessage("2RX Optimizer", "Приложение продолжает работать в трее. Выход — через меню значка.",
                                    QSystemTrayIcon::Information, 4000);
             }
             return;
@@ -331,14 +324,22 @@ private:
         auto* l = new QVBoxLayout(w);
         l->setContentsMargins(12, 24, 12, 16);
         l->setSpacing(4);
-        auto* logo = new QLabel("VIOLET BOOST");
-        logo->setObjectName("brand");
-        tracking(logo, 2.0);
-        l->addWidget(logo);
-        l->addWidget(tagLabel("game optimizer"));
+        auto* brandRow = new QHBoxLayout;
+        brandRow->setSpacing(10);
+        brandRow->addWidget(new LogoMark(42));
+        auto* wm = new QVBoxLayout;
+        wm->setSpacing(0);
+        auto* word = new QLabel("2RX");
+        word->setObjectName("brand");
+        tracking(word, 2.5);
+        wm->addWidget(word);
+        wm->addWidget(tagLabel("optimizer"));
+        brandRow->addLayout(wm);
+        brandRow->addStretch();
+        l->addLayout(brandRow);
         l->addSpacing(22);
         auto* grp = new QButtonGroup(this);
-        const QStringList names = {"Панель", "Оптимизация", "Железо", "Прицелы"};
+        const QStringList names = {"Панель", "Оптимизация", "Tweaks Center", "Железо", "Прицелы", "Настройки"};
         for (int i = 0; i < names.size(); ++i) {
             auto* b = new QPushButton(names[i].toUpper());
             b->setObjectName("nav");
@@ -374,8 +375,7 @@ private:
     }
 
     QWidget* buildDashboard() {
-        auto* page = new QWidget;
-        page->setObjectName("page");
+        auto* page = new PageBg;
         auto* v = new QVBoxLayout(page);
         v->setContentsMargins(30, 26, 30, 26);
         v->setSpacing(16);
@@ -393,24 +393,29 @@ private:
         gpuCard_ = new MetricCard("Видеокарта");
         ramCard_ = new MetricCard("Оперативная память");
         netCard_ = new MetricCard("Сеть", true, 1024);
-        pingCard_ = new MetricCard("Пинг", true, 60);
+        pingCard_ = new PingCard;
+        fpsCard_ = new MetricCard("FPS");
         grid->addWidget(cpuCard_, 0, 0);
         grid->addWidget(gpuCard_, 0, 1);
         grid->addWidget(ramCard_, 0, 2);
-        grid->addWidget(netCard_, 1, 0, 1, 2);
-        grid->addWidget(pingCard_, 1, 2);
+        grid->addWidget(netCard_, 1, 0);
+        grid->addWidget(pingCard_, 1, 1);
+        grid->addWidget(fpsCard_, 1, 2);
         for (int i = 0; i < 3; ++i) grid->setColumnStretch(i, 1);
         grid->setRowStretch(0, 1);
         grid->setRowStretch(1, 1);
         v->addLayout(grid, 1);
         cpuCard_->detail->setText(cpuName_ + "  •  потоков: " + QString::number(QThread::idealThreadCount()));
         gpuCard_->detail->setText(SystemMonitor::gpuName());
+        fpsCard_->value->setText("Н/Д");
+        fpsCard_->detail->setText("Windows отдаёт FPS только через события ETW. Замер появится на следующем этапе, "
+                                  "до тех пор значения не подставляются.");
+        fpsCard_->graph->hide();
         return page;
     }
 
     QWidget* buildOptimize() {
-        auto* page = new QWidget;
-        page->setObjectName("page");
+        auto* page = new PageBg;
         auto* v = new QVBoxLayout(page);
         v->setContentsMargins(30, 26, 30, 26);
         v->setSpacing(14);
@@ -455,7 +460,6 @@ private:
         pl->addWidget(fpsChk_, 3, 0);
         pl->addWidget(pingChk_, 3, 1);
         pl->addWidget(autoChk_, 4, 0, 1, 2);
-        pl->addWidget(autostartChk_, 5, 0, 1, 2);
         pl->setColumnStretch(0, 1);
         v->addWidget(pc);
 
@@ -521,8 +525,7 @@ private:
     }
 
     QWidget* buildHardware() {
-        auto* page = new QWidget;
-        page->setObjectName("page");
+        auto* page = new PageBg;
         auto* v = new QVBoxLayout(page);
         v->setContentsMargins(30, 26, 30, 26);
         auto* top = new QHBoxLayout;
@@ -539,8 +542,7 @@ private:
     }
 
     QWidget* buildCrosshair() {
-        auto* page = new QWidget;
-        page->setObjectName("page");
+        auto* page = new PageBg;
         auto* v = new QVBoxLayout(page);
         v->setContentsMargins(30, 26, 30, 26);
         v->setSpacing(14);
@@ -734,6 +736,7 @@ private:
     void refreshTheme() {
         qApp->setStyleSheet(applyTheme(dark_));
         themeBtn_->setText(dark_ ? "☀  СВЕТЛАЯ ТЕМА" : "☾  ТЁМНАЯ ТЕМА");
+        if (themeBox_) { QSignalBlocker b(themeBox_); themeBox_->setCurrentIndex(dark_ ? 0 : 1); }
         hwView_->setHtml(hardwareHtml());
         if (colorBtn_) syncXh();
         for (auto* g : findChildren<GraphWidget*>()) g->update();
@@ -811,7 +814,7 @@ private:
             quitting_ = true;
             qApp->quit();
         } else {
-            server_->listen("VioletBoostSingleton");  // пользователь отказал в UAC
+            server_->listen("RX2OptimizerSingleton");  // пользователь отказал в UAC
         }
     }
 
@@ -840,23 +843,23 @@ private:
             if (p.ping && !opt_->isOn("ping")) opt_->applyPing(options());
             opt_->boostGame(p.exes);
             updateButtons();
-            if (tray_) tray_->showMessage("Violet Boost", "Игра: " + p.name + " — режимы включены", QSystemTrayIcon::Information, 3000);
+            notify("Игра: " + p.name + " — режимы включены");
         } else if (found < 0 && engaged_) {
             engaged_ = false;
             log("Игра закрыта — возвращаю настройки");
             WaitCursor w;
             opt_->revert();
             updateButtons();
-            if (tray_) tray_->showMessage("Violet Boost", "Игра закрыта — настройки возвращены", QSystemTrayIcon::Information, 3000);
+            notify("Игра закрыта — настройки возвращены");
         }
     }
 
     void tick() {
         auto s = mon_.poll();
         const bool visibleNow = isVisible() && !isMinimized();
-        monTimer_.setInterval(visibleNow ? 1000 : 3000);  // в фоне опрашиваем реже
+        monTimer_.setInterval(visibleNow ? intervalMs_ : 4000);  // в фоне опрашиваем реже
         if (tray_)
-            tray_->setToolTip(QString("Violet Boost\nCPU %1%  •  GPU %2%  •  RAM %3%  •  пинг %4")
+            tray_->setToolTip(QString("2RX Optimizer\nCPU %1%  •  GPU %2%  •  RAM %3%  •  пинг %4")
                                   .arg(s.cpu, 0, 'f', 0).arg(s.gpu, 0, 'f', 0).arg(s.ram, 0, 'f', 0)
                                   .arg(s.ping >= 0 ? QString::number(s.ping, 'f', 0) + " мс" : QString("—")));
         if (!visibleNow) return;
@@ -880,22 +883,14 @@ private:
         netCard_->detail->setText("↑ " + fmtRate(s.up));
         netCard_->graph->push(s.down, s.up);
 
-        if (s.ping >= 0) {
-            pingCard_->value->setText(QString::number(s.ping, 'f', 0) + " мс");
-            pingCard_->graph->push(s.ping);
-        } else {
-            pingCard_->value->setText("—");
-            pingCard_->graph->push(0);
-        }
-        pingCard_->detail->setText(QString("джиттер %1 мс  •  потери %2 %  •  до 1.1.1.1")
-                                       .arg(s.jitter, 0, 'f', 1).arg(s.loss, 0, 'f', 0));
+        pingCard_->setValues(s.ping, s.jitter, s.loss);
     }
 
     // ----- трей -----
     void buildTray() {
         tray_ = new QSystemTrayIcon(makeIcon(), this);
         auto* menu = new QMenu(this);
-        auto* open = menu->addAction("Открыть Violet Boost");
+        auto* open = menu->addAction("Открыть 2RX Optimizer");
         menu->addSeparator();
         fpsAct_ = menu->addAction("Включить режим FPS");
         pingAct_ = menu->addAction("Включить режим пинга");
@@ -932,7 +927,7 @@ private:
         connect(tray_, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason r) {
             if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick) showFromTray();
         });
-        tray_->setToolTip("Violet Boost");
+        tray_->setToolTip("2RX Optimizer");
         tray_->show();
         updateOverlayUi();
     }
@@ -945,10 +940,10 @@ private:
     }
 
     // Автозапуск через планировщик задач с повышенными правами: окно UAC при входе в Windows не появляется
-    static bool autostartOn() { return Optimizer::sh("schtasks", {"/Query", "/TN", "VioletBoost"}) == 0; }
+    static bool autostartOn() { return Optimizer::sh("schtasks", {"/Query", "/TN", "2RXOptimizer"}) == 0; }
     static void setAutostart(bool on) {
         if (!on) {
-            Optimizer::sh("schtasks", {"/Delete", "/TN", "VioletBoost", "/F"});
+            Optimizer::sh("schtasks", {"/Delete", "/TN", "2RXOptimizer", "/F"});
             return;
         }
         QString exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).replace("'", "''");
@@ -957,8 +952,91 @@ private:
             "$t=New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME;"
             "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero);"
             "$p=New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest -LogonType Interactive;"
-            "Register-ScheduledTask -TaskName VioletBoost -Action $a -Trigger $t -Settings $s -Principal $p -Force";
+            "Register-ScheduledTask -TaskName 2RXOptimizer -Action $a -Trigger $t -Settings $s -Principal $p -Force";
         Optimizer::sh("powershell", {"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmd});
+    }
+
+    // ----- настройки -----
+    QWidget* buildSettings() {
+        auto* page = new PageBg;
+        auto* v = new QVBoxLayout(page);
+        v->setContentsMargins(30, 26, 30, 26);
+        v->setSpacing(14);
+        v->addWidget(titleLabel("Настройки"));
+
+        auto* c = new HudCard;
+        auto* l = new QVBoxLayout(c);
+        l->setContentsMargins(20, 16, 20, 16);
+        l->setSpacing(10);
+
+        l->addWidget(tagLabel("Оформление"));
+        themeBox_ = new QComboBox;
+        themeBox_->addItems({"Тёмная тема", "Светлая тема"});
+        themeBox_->setCurrentIndex(dark_ ? 0 : 1);
+        l->addWidget(themeBox_);
+
+        l->addSpacing(8);
+        l->addWidget(tagLabel("Запуск и трей"));
+        autostartChk_->setText("Запускать вместе с Windows (сразу в трей)");
+        l->addWidget(autostartChk_);
+        auto* startMin = new QCheckBox("Запускать свёрнутым в трей");
+        startMin->setChecked(QSettings().value("startMin", false).toBool());
+        l->addWidget(startMin);
+        auto* notifyChk = new QCheckBox("Показывать уведомления в трее");
+        notifyChk->setChecked(QSettings().value("notify", true).toBool());
+        l->addWidget(notifyChk);
+
+        l->addSpacing(8);
+        l->addWidget(tagLabel("Мониторинг"));
+        auto* intervalBox = new QComboBox;
+        intervalBox->addItem("Обновление каждую секунду (плавно)", 1000);
+        intervalBox->addItem("Обновление раз в 2 секунды", 2000);
+        intervalBox->addItem("Обновление раз в 5 секунд (экономно)", 5000);
+        const int ci = intervalBox->findData(intervalMs_);
+        intervalBox->setCurrentIndex(ci >= 0 ? ci : 0);
+        l->addWidget(intervalBox);
+        auto* note = new QLabel("Когда окно скрыто в трее, мониторинг сам переходит на редкий опрос.");
+        note->setObjectName("sub");
+        note->setWordWrap(true);
+        l->addWidget(note);
+        v->addWidget(c);
+
+        auto* about = new HudCard;
+        auto* al = new QVBoxLayout(about);
+        al->setContentsMargins(20, 16, 20, 16);
+        al->setSpacing(6);
+        al->addWidget(tagLabel("О программе"));
+        auto* name = new QLabel(QString("%1  %2").arg(QString(kAppName), QString(kAppVersion)));
+        name->setObjectName("title");
+        al->addWidget(name);
+        auto* info = new QLabel(QString("Qt %1   •   %2\nПрава администратора: %3\nЖурнал изменений и откатов: %4")
+                                    .arg(QString(qVersion()), QSysInfo::prettyProductName(),
+                                         QString(isElevated() ? "есть" : "нет"), QDir::toNativeSeparators(Optimizer::stateDir())));
+        info->setObjectName("sub");
+        info->setWordWrap(true);
+        info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        al->addWidget(info);
+        v->addWidget(about);
+        v->addStretch();
+
+        connect(themeBox_, &QComboBox::currentIndexChanged, this, [this](int i) {
+            dark_ = (i == 0);
+            QSettings().setValue("dark", dark_);
+            refreshTheme();
+        });
+        connect(startMin, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("startMin", on); });
+        connect(notifyChk, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("notify", on); });
+        connect(intervalBox, &QComboBox::currentIndexChanged, this, [this, intervalBox](int) {
+            intervalMs_ = intervalBox->currentData().toInt();
+            QSettings().setValue("interval", intervalMs_);
+            monTimer_.setInterval(intervalMs_);
+        });
+        return page;
+    }
+
+    void notify(const QString& msg) {
+        if (tray_ && QSettings().value("notify", true).toBool())
+            tray_->showMessage(kAppName, msg, QSystemTrayIcon::Information, 3000);
     }
 
     // ----- данные -----
@@ -990,5 +1068,10 @@ private:
     QTextBrowser* hwView_ = nullptr;
     QListWidget* xhList_ = nullptr;
     CrosshairPreview* preview_ = nullptr;
-    MetricCard *cpuCard_ = nullptr, *gpuCard_ = nullptr, *ramCard_ = nullptr, *netCard_ = nullptr, *pingCard_ = nullptr;
+    MetricCard *cpuCard_ = nullptr, *gpuCard_ = nullptr, *ramCard_ = nullptr, *netCard_ = nullptr, *fpsCard_ = nullptr;
+    PingCard* pingCard_ = nullptr;
+    QComboBox* themeBox_ = nullptr;
+    int intervalMs_ = 1000;
+    std::unique_ptr<TweakEngine> tweaks_;
+    TweaksPage* tweaksPage_ = nullptr;
 };
