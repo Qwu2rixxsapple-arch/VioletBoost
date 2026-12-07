@@ -16,6 +16,7 @@ add_executable(RXOptimizer WIN32
     src/SystemMonitor.h
     src/Profiles.h
     src/Crosshair.h
+    src/CrosshairPage.h
     src/Tweaks.h
     src/TweaksPage.h
     app.rc
