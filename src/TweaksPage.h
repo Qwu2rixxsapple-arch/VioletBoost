@@ -1,65 +1,96 @@
 #pragma once
+#include "SystemMonitor.h"
 #include "Tweaks.h"
 #include "Widgets.h"
 
-// Цветная «плашка»-статус
-inline void setChip(QLabel* l, const QString& text, const QColor& c) {
-    l->setText(text.toUpper());
-    l->setStyleSheet(QString("QLabel { padding:3px 9px; border-radius:10px; font-size:10px; font-weight:700;"
-                             " color:%1; background:rgba(%2,%3,%4,38); }")
-                         .arg(c.name()).arg(c.red()).arg(c.green()).arg(c.blue()));
+inline Ico iconForCategory(const QString& id) {
+    if (id == "fps") return Ico::Bolt;
+    if (id == "net") return Ico::Wifi;
+    if (id == "debloat") return Ico::Trash;
+    if (id == "input") return Ico::Mouse;
+    if (id == "gpu") return Ico::Monitor;
+    if (id == "power") return Ico::Power;
+    if (id == "privacy") return Ico::Shield;
+    return Ico::Gear;
 }
 
-// Карточка одного твика
+// Компактная строка твика; по клику раскрывается подробное описание
 class TweakCard : public HudCard {
 public:
-    explicit TweakCard(const Tweak& t, const QString& compat, QWidget* p = nullptr) : HudCard(p), tw(t) {
+    TweakCard(const Tweak& t, const QString& compat, QWidget* p = nullptr) : HudCard(p), tw(t) {
+        setCursor(Qt::PointingHandCursor);
         auto* v = new QVBoxLayout(this);
-        v->setContentsMargins(20, 16, 20, 14);
+        v->setContentsMargins(16, 12, 16, 12);
         v->setSpacing(6);
-        auto* top = new QHBoxLayout;
-        top->setSpacing(8);
-        title = new QLabel(t.title);
-        QFont f = title->font();
+
+        auto* row = new QHBoxLayout;
+        row->setSpacing(12);
+        auto* badge = new IconBadge(iconForCategory(t.category), 38);
+        auto* col = new QVBoxLayout;
+        col->setSpacing(0);
+        title_ = new QLabel(t.title);
+        QFont f = title_->font();
         f.setBold(true);
-        if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() + 1.5);
-        title->setFont(f);
-        title->setWordWrap(true);
-        riskChip = new QLabel;
+        if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() + 1);
+        title_->setFont(f);
+        brief_ = new ElidedLabel(t.what);
+        col->addWidget(title_);
+        col->addWidget(brief_);
+        riskChip_ = new QLabel;
         statusChip = new QLabel;
         sw = new Switch;
-        top->addWidget(title, 1);
-        top->addWidget(riskChip);
-        top->addWidget(statusChip);
-        top->addSpacing(6);
-        top->addWidget(sw);
-        v->addLayout(top);
-        addBlock(v, "Что делает", t.what);
-        addBlock(v, "Возможный эффект", t.effect);
-        if (!t.note.isEmpty()) addBlock(v, "Важно", t.note);
-        auto* foot = tagLabel(categoryTitle(t.category) + "   •   " + compat);
-        v->addSpacing(2);
-        v->addWidget(foot);
+        row->addWidget(badge, 0, Qt::AlignVCenter);
+        row->addLayout(col, 1);
+        row->addWidget(riskChip_);
+        row->addWidget(statusChip);
+        row->addSpacing(4);
+        row->addWidget(sw);
+        v->addLayout(row);
+
+        details_ = new QWidget;
+        auto* dl = new QVBoxLayout(details_);
+        dl->setContentsMargins(50, 2, 0, 2);
+        dl->setSpacing(4);
+        addBlock(dl, "Что делает", t.what);
+        addBlock(dl, "Возможный эффект", t.effect);
+        if (!t.note.isEmpty()) addBlock(dl, "Важно", t.note);
+        dl->addWidget(tagLabel(categoryTitle(t.category) + "   •   " + compat));
+        details_->hide();
+        v->addWidget(details_);
 
         const QColor rc = t.risk == Risk::Low ? QColor("#34D399") : t.risk == Risk::Medium ? QColor("#FBBF24") : QColor("#F87171");
-        setChip(riskChip, t.risk == Risk::Low ? "Риск: низкий" : t.risk == Risk::Medium ? "Риск: средний" : "Риск: высокий", rc);
+        setChip(riskChip_, t.risk == Risk::Low ? "Риск: низкий" : t.risk == Risk::Medium ? "Риск: средний" : "Риск: высокий", rc);
     }
 
-    void setState(TStatus s, bool reboot, bool failed) {
+    void setState(TStatus s, bool reboot, bool failed, bool preexisting) {
         status = s;
         QSignalBlocker b(sw);
         sw->setChecked(s == TStatus::On);
         sw->setEnabled(s != TStatus::Unavailable);
-        if (failed) setChip(statusChip, "Ошибка применения", QColor("#F87171"));
-        else if (s == TStatus::Unavailable) setChip(statusChip, "Недоступен на этом устройстве", QColor("#9CA3AF"));
-        else if (reboot) setChip(statusChip, "Требуется перезагрузка", QColor("#FBBF24"));
+        QString tip;
+        if (failed) setChip(statusChip, "Ошибка", QColor("#F87171"));
+        else if (s == TStatus::Unavailable) { setChip(statusChip, "Недоступно", QColor("#9CA3AF")); tip = "Недоступно на этом устройстве или в этой версии Windows"; }
+        else if (reboot) { setChip(statusChip, "Нужна перезагрузка", QColor("#FBBF24")); tip = "Изменение вступит в силу после перезагрузки Windows"; }
+        else if (s == TStatus::On && preexisting) { setChip(statusChip, "Уже было так", QColor("#60A5FA")); tip = "Настройка была включена в системе до 2RX Optimizer, откатить её нельзя"; }
         else if (s == TStatus::On) setChip(statusChip, "Активен", QColor("#34D399"));
         else setChip(statusChip, "Отключён", QColor("#A396C9"));
+        statusChip->setToolTip(tip);
     }
 
     Tweak tw;
     TStatus status = TStatus::Off;
     Switch* sw = nullptr;
+    QLabel* statusChip = nullptr;
+
+protected:
+    void mouseReleaseEvent(QMouseEvent* e) override {
+        if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint())) {
+            const bool open = !details_->isVisible();
+            details_->setVisible(open);
+            brief_->setVisible(!open);
+        }
+        HudCard::mouseReleaseEvent(e);
+    }
 
 private:
     static void addBlock(QVBoxLayout* v, const QString& head, const QString& text) {
@@ -68,13 +99,15 @@ private:
         l->setWordWrap(true);
         v->addWidget(l);
     }
-    QLabel *title, *riskChip, *statusChip;
+    QLabel *title_ = nullptr, *riskChip_ = nullptr;
+    ElidedLabel* brief_ = nullptr;
+    QWidget* details_ = nullptr;
 };
 
 // Страница Tweaks Center
-class TweaksPage : public PageBg {
+class TweaksPage : public QWidget {
 public:
-    explicit TweaksPage(TweakEngine* e, QWidget* parent = nullptr) : PageBg(parent), eng_(e) { build(); }
+    explicit TweaksPage(TweakEngine* e, QWidget* parent = nullptr) : QWidget(parent), eng_(e) { build(); }
 
     void refreshAll() {
         QGuiApplication::setOverrideCursor(Qt::WaitCursor);
@@ -86,18 +119,18 @@ public:
 
 protected:
     void showEvent(QShowEvent* ev) override {
-        PageBg::showEvent(ev);
+        QWidget::showEvent(ev);
+        updateBanner();
         if (!lastRefresh_.isValid() || lastRefresh_.elapsed() > 30000) refreshAll();
     }
 
 private:
     void build() {
         auto* v = new QVBoxLayout(this);
-        v->setContentsMargins(30, 26, 30, 20);
+        v->setContentsMargins(30, 6, 30, 20);
         v->setSpacing(12);
-        v->addWidget(titleLabel("Tweaks Center"));
-        auto* hint = new QLabel("Каждая настройка обратима: перед изменением программа запоминает исходное значение, "
-                                "а после применения проверяет результат. Массовое включение затрагивает только настройки с низким риском.");
+        auto* hint = new QLabel("Каждая настройка обратима: перед изменением программа запоминает исходное значение, а после применения "
+                                "проверяет результат. Нажми на строку, чтобы увидеть подробности. Массовое включение затрагивает только настройки с низким риском.");
         hint->setObjectName("sub");
         hint->setWordWrap(true);
         v->addWidget(hint);
@@ -106,7 +139,6 @@ private:
         banner_->setWordWrap(true);
         v->addWidget(banner_);
 
-        // фильтры
         auto* f = new QHBoxLayout;
         f->setSpacing(10);
         search_ = new QLineEdit;
@@ -125,7 +157,6 @@ private:
         f->addWidget(statBox_);
         v->addLayout(f);
 
-        // действия
         auto* a = new QHBoxLayout;
         a->setSpacing(8);
         auto mk = [&](const QString& t) {
@@ -137,25 +168,39 @@ private:
         auto* bEnable = mk("Включить безопасные");
         auto* bDisable = mk("Отключить активные");
         auto* bPoint = mk("Точка восстановления");
-        auto* bReset = mk("Сбросить все изменения");
-        auto* bDns = mk("Очистить DNS-кэш");
-        auto* bTemp = mk("Очистить временные файлы");
+        auto* bReset = mk("Сбросить всё");
+        auto* bDns = mk("DNS-кэш");
+        auto* bTemp = mk("Временные файлы");
         a->addStretch();
         v->addLayout(a);
 
         summary_ = tagLabel("");
         v->addWidget(summary_);
 
-        // список карточек
         auto* area = new QScrollArea;
         area->setWidgetResizable(true);
         area->setFrameShape(QFrame::NoFrame);
         area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        area->viewport()->setAutoFillBackground(false);
         auto* holder = new QWidget;
         auto* hl = new QVBoxLayout(holder);
         hl->setContentsMargins(0, 0, 8, 0);
-        hl->setSpacing(12);
-        for (const Tweak& t : eng_->all()) {
+        hl->setSpacing(10);
+
+        // карточки группируются по категориям
+        QList<Tweak> sorted;
+        for (const char* id : {"fps", "net", "debloat", "input", "gpu", "power", "privacy", "adv"})
+            for (const Tweak& t : eng_->all())
+                if (t.category == id) sorted.append(t);
+        QString lastCat;
+        for (const Tweak& t : sorted) {
+            if (t.category != lastCat) {
+                lastCat = t.category;
+                auto* h = tagLabel(categoryTitle(t.category));
+                h->setContentsMargins(4, 10, 0, 0);
+                headers_[t.category] = h;
+                hl->addWidget(h);
+            }
             auto* c = new TweakCard(t, eng_->compat(t));
             cards_.append(c);
             hl->addWidget(c);
@@ -181,7 +226,7 @@ private:
             QGuiApplication::setOverrideCursor(Qt::WaitCursor);
             const qint64 n = eng_->cleanTemp();
             QGuiApplication::restoreOverrideCursor();
-            QMessageBox::information(this, kAppName, "Освобождено: " + QLocale().formattedDataSize(n));
+            QMessageBox::information(this, kAppName, "Освобождено: " + fmtBytes(double(n)));
         });
         updateBanner();
     }
@@ -198,7 +243,8 @@ private:
 
     void updateCard(TweakCard* c, bool failed) {
         const TStatus s = eng_->status(c->tw);
-        c->setState(s, eng_->rebootPending(c->tw.id) && s != TStatus::Unavailable, failed);
+        c->setState(s, eng_->rebootPending(c->tw.id) && s != TStatus::Unavailable, failed,
+                    s == TStatus::On && !eng_->hasRecord(c->tw.id));
         if (!isElevated() && s != TStatus::Unavailable) c->sw->setEnabled(false);
     }
 
@@ -206,6 +252,7 @@ private:
         const QString q = search_->text().trimmed().toLower();
         const QString cat = catBox_->currentData().toString();
         int shown = 0, active = 0;
+        QSet<QString> catsShown;
         for (TweakCard* c : cards_) {
             const Tweak& t = c->tw;
             bool ok = true;
@@ -218,9 +265,10 @@ private:
             if (ok && s == 2) ok = (c->status == TStatus::Off);
             if (ok && s == 3) ok = (c->status == TStatus::Unavailable);
             c->setVisible(ok);
-            if (ok) ++shown;
+            if (ok) { ++shown; catsShown.insert(t.category); }
             if (c->status == TStatus::On) ++active;
         }
+        for (auto it = headers_.begin(); it != headers_.end(); ++it) it.value()->setVisible(catsShown.contains(it.key()));
         summary_->setText(QString("Показано %1 из %2   •   активно: %3   •   Windows build %4")
                               .arg(shown).arg(cards_.size()).arg(active).arg(eng_->winBuild()));
     }
@@ -318,6 +366,7 @@ private:
 
     TweakEngine* eng_;
     QList<TweakCard*> cards_;
+    QMap<QString, QLabel*> headers_;
     QLineEdit* search_ = nullptr;
     QComboBox *catBox_ = nullptr, *riskBox_ = nullptr, *statBox_ = nullptr;
     QLabel *summary_ = nullptr, *banner_ = nullptr;

@@ -290,6 +290,52 @@ inline QList<Tweak> tweakCatalog() {
            "Нужна перезагрузка. Исходное значение вернётся при отключении твика.")
         .D(M + "SYSTEM\\CurrentControlSet\\Control\\PriorityControl", "Win32PrioritySeparation", 38)
         .reboot());
+
+    // ---------------- Добавлено в v2.1.0 ----------------
+    add(Tw("toast_off", "fps", Risk::Low, "Отключить всплывающие уведомления Windows",
+           "Windows перестаёт показывать всплывающие уведомления поверх игр и программ.",
+           "Ничто не выводит из игры и не сворачивает полноэкранный режим. Нагрузка на систему не меняется.",
+           "Уведомления приложений и календаря перестанут появляться.")
+        .D(U + "Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications", "ToastEnabled", 0));
+    add(Tw("power_throttle", "fps", Risk::Medium, "Отключить Power Throttling",
+           "Windows перестаёт принудительно снижать производительность процессов, которые считает фоновыми.",
+           "Игра, которую Windows приняла за фоновую (например, на втором мониторе или в окне без рамки), не будет замедляться. В остальных случаях эффекта нет.",
+           "На ноутбуках от батареи увеличит расход энергии. Нужна перезагрузка.")
+        .D(M + "SYSTEM\\CurrentControlSet\\Control\\Power\\PowerThrottling", "PowerThrottlingOff", 1)
+        .reboot());
+    add(Tw("nic_lso", "net", Risk::Medium, "Отключить Large Send Offload сетевой карты",
+           "Сетевая карта перестаёт собирать большие пакеты перед отправкой: эту работу берёт процессор.",
+           "Иногда убирает микрозадержки и всплески пинга, иногда слегка снижает скорость передачи. Твик спорный, проверяй на своей сети.",
+           "Сеть пропадёт на несколько секунд из-за перезапуска адаптера.")
+        .custom("niclso"));
+    add(Tw("browsers_bg", "debloat", Risk::Low, "Браузеры не работают в фоне",
+           "Запрещает Edge и Chrome предзагружаться при старте Windows и оставаться в памяти после закрытия окна.",
+           "Меньше фоновых процессов и памяти, пока играешь. Браузер открывается чуть медленнее.",
+           "В браузерах появится надпись «Управляется вашей организацией»: так выглядят политики.")
+        .D(M + "SOFTWARE\\Policies\\Microsoft\\Edge", "StartupBoostEnabled", 0)
+        .D(M + "SOFTWARE\\Policies\\Microsoft\\Edge", "BackgroundModeEnabled", 0)
+        .D(M + "SOFTWARE\\Policies\\Google\\Chrome", "BackgroundModeEnabled", 0));
+    add(Tw("search_web_off", "debloat", Risk::Low, "Отключить веб-результаты в поиске Пуска",
+           "Поиск в меню Пуск ищет только на компьютере и не отправляет запросы в Bing.",
+           "Поиск быстрее и без лишнего сетевого обмена.",
+           "Может потребоваться перезапуск проводника или выход из системы.")
+        .D(U + "Software\\Policies\\Microsoft\\Windows\\Explorer", "DisableSearchBoxSuggestions", 1)
+        .D(U + "Software\\Microsoft\\Windows\\CurrentVersion\\Search", "BingSearchEnabled", 0));
+    add(Tw("shutdown_fast", "power", Risk::Medium, "Ускорить завершение работы",
+           "Сокращает ожидание зависших служб и программ при выключении и закрытии до 2 секунд.",
+           "Быстрее выключение и принудительное закрытие зависших окон. На FPS не влияет.",
+           "Программа, которой нужно больше времени на сохранение данных, может закрыться раньше.")
+        .S(M + "SYSTEM\\CurrentControlSet\\Control", "WaitToKillServiceTimeout", "2000")
+        .S(U + "Control Panel\\Desktop", "WaitToKillAppTimeout", "2000")
+        .S(U + "Control Panel\\Desktop", "HungAppTimeout", "2000"));
+    add(Tw("ceip_off", "privacy", Risk::Low, "Отключить программу улучшения качества (CEIP)",
+           "Windows и программы Microsoft перестают отправлять данные об использовании для программы улучшения качества.",
+           "Меньше данных уходит в Microsoft. На производительность почти не влияет.")
+        .D(M + "SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows", "CEIPEnable", 0));
+    add(Tw("start_track", "privacy", Risk::Low, "Не отслеживать запуск программ",
+           "Windows перестаёт запоминать, какие программы ты запускаешь, для списка «Часто используемые» в меню Пуск.",
+           "Конфиденциальность. На FPS не влияет.")
+        .D(U + "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "Start_TrackProgs", 0));
     return v;
 }
 
@@ -557,7 +603,7 @@ private:
             }
             return true;
         }
-        if (c == "nicpower" || c == "nicint") {
+        if (c.startsWith("nic")) {
             return recs_.contains(t.id) && !recs_[t.id].toObject()["x"].toObject()["items"].toArray().isEmpty();
         }
         return true;
@@ -645,9 +691,12 @@ private:
             if (items.isEmpty()) return "Не удалось сменить DNS ни на одном адаптере.";
             x["items"] = items;
             Optimizer::sh("ipconfig", {"/flushdns"});
-        } else if (c == "nicpower" || c == "nicint") {
-            const QString keys = (c == "nicint") ? "'*InterruptModeration'" : "'*EEE','EnableGreenEthernet'";
-            const QString pm = (c == "nicint") ? QString() :
+        } else if (c.startsWith("nic")) {
+            QString keys;
+            if (c == "nicint") keys = "'*InterruptModeration'";
+            else if (c == "niclso") keys = "'*LsoV2IPv4','*LsoV2IPv6'";
+            else keys = "'*EEE','EnableGreenEthernet'";
+            const QString pm = (c != "nicpower") ? QString() :
                 "$pm=Get-NetAdapterPowerManagement -Name $n;"
                 "if($pm -and [string]$pm.AllowComputerToTurnOffDevice -eq 'Enabled'){$r['_pm']='1';"
                 "Set-NetAdapterPowerManagement -Name $n -AllowComputerToTurnOffDevice Disabled};";
@@ -682,7 +731,7 @@ private:
         static const QRegularExpression ifg("^\\{[0-9A-Fa-f-]{36}\\}$");
         static const QRegularExpression dnsRe("^[0-9a-fA-F.:,; ]{0,200}$");
         static const QRegularExpression digits("^[0-9]{1,5}$");
-        static const QStringList nicKeys = {"*InterruptModeration", "*EEE", "EnableGreenEthernet", "_pm"};
+        static const QStringList nicKeys = {"*InterruptModeration", "*EEE", "EnableGreenEthernet", "*LsoV2IPv4", "*LsoV2IPv6", "_pm"};
         if (c == "plan") {
             const QString old = x["old"].toString(), tmp = x["tmp"].toString();
             if (guid.match(old).hasMatch()) Optimizer::sh("powercfg", {"/setactive", old});
@@ -720,7 +769,7 @@ private:
                 ps(cmd);
             }
             Optimizer::sh("ipconfig", {"/flushdns"});
-        } else if (c == "nicpower" || c == "nicint") {
+        } else if (c.startsWith("nic")) {
             for (const QJsonValue& v : x["items"].toArray()) {
                 const QJsonObject j = v.toObject();
                 QString n = j["name"].toString();

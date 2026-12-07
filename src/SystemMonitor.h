@@ -216,22 +216,19 @@ private:
 
 // ---------- Полные характеристики железа (HTML для вкладки «Железо») ----------
 
-inline QString hardwareHtml() {
-    using Rows = QList<QPair<QString, QString>>;
-    auto sec = [](const QString& title, const Rows& rows) {
-        QString h = QString("<h3 style='color:%1;margin:16px 0 4px 0'>%2</h3><table cellpadding='4' width='100%'>")
-                        .arg(pal().accent, title.toHtmlEscaped());
-        for (const auto& r : rows)
-            h += QString("<tr><td width='30%' style='color:%1'>%2</td><td>%3</td></tr>")
-                     .arg(pal().sub, r.first.toHtmlEscaped(), r.second.toHtmlEscaped());
-        return h + "</table>";
-    };
+struct HwSection {
+    QString title;
+    QList<QPair<QString, QString>> rows;
+};
 
-    QString html = QString("<div style='color:%1'>").arg(pal().text);
+inline QList<HwSection> hardwareSections() {
+    using Rows = QList<QPair<QString, QString>>;
+    QList<HwSection> out;
+    auto sec = [&out](const QString& title, const Rows& rows) { out.append(HwSection{title, rows}); };
 
     // ОС и плата
     const QString bios = "HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\BIOS";
-    html += sec("Система", {
+    sec("Система", {
         {"Операционная система", QSysInfo::prettyProductName() + " (" + QSysInfo::currentCpuArchitecture() + ")"},
         {"Сборка", QSysInfo::kernelVersion()},
         {"Имя компьютера", QSysInfo::machineHostName()},
@@ -252,7 +249,7 @@ inline QString hardwareHtml() {
     }
     const QString cp = "HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
     QSettings cs(cp, QSettings::NativeFormat);
-    html += sec("Процессор", {
+    sec("Процессор", {
         {"Модель", SystemMonitor::cpuName()},
         {"Ядра / потоки", QString("%1 / %2").arg(physical).arg(QThread::idealThreadCount())},
         {"Базовая частота", QString::number(cs.value("~MHz").toInt()) + " МГц"},
@@ -263,7 +260,7 @@ inline QString hardwareHtml() {
     MEMORYSTATUSEX m{};
     m.dwLength = sizeof(m);
     GlobalMemoryStatusEx(&m);
-    html += sec("Оперативная память", {
+    sec("Оперативная память", {
         {"Всего", fmtBytes(double(m.ullTotalPhys))},
         {"Доступно", fmtBytes(double(m.ullAvailPhys))},
         {"Файл подкачки (всего)", fmtBytes(double(m.ullTotalPageFile))},
@@ -292,7 +289,7 @@ inline QString hardwareHtml() {
         gpu << qMakePair(QString("Монитор"), QString("%1 — %2×%3 @ %4 Гц")
                                                 .arg(sc->name()).arg(sc->size().width()).arg(sc->size().height())
                                                 .arg(sc->refreshRate(), 0, 'f', 0));
-    html += sec("Графика", gpu);
+    sec("Графика", gpu);
 
     // Диски
     Rows disks;
@@ -304,7 +301,7 @@ inline QString hardwareHtml() {
                                .arg(QString(d.fileSystemType()), fmtBytes(used), fmtBytes(double(d.bytesTotal())))
                                .arg(int(100.0 * used / double(d.bytesTotal()))));
     }
-    html += sec("Накопители", disks);
+    sec("Накопители", disks);
 
     // Сеть
     Rows net;
@@ -315,9 +312,7 @@ inline QString hardwareHtml() {
             if (e.ip().protocol() == QAbstractSocket::IPv4Protocol) ips << e.ip().toString();
         net << qMakePair(n.humanReadableName(), n.hardwareAddress() + (ips.isEmpty() ? "" : "  •  " + ips.join(", ")));
     }
-    html += sec("Сетевые адаптеры", net);
+    sec("Сетевые адаптеры", net);
 
-    html += "<p style='color:" + pal().sub + "'>Температуры и обороты вентиляторов Windows не отдаёт без драйвера "
-            "сторонних утилит, поэтому здесь они не показываются.</p></div>";
-    return html;
+    return out;
 }
