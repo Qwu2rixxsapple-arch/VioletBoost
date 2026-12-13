@@ -336,6 +336,21 @@ inline QList<Tweak> tweakCatalog() {
            "Windows перестаёт запоминать, какие программы ты запускаешь, для списка «Часто используемые» в меню Пуск.",
            "Конфиденциальность. На FPS не влияет.")
         .D(U + "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", "Start_TrackProgs", 0));
+    add(Tw("gamebar_ctrl", "fps", Risk::Low, "Не открывать Game Bar кнопкой геймпада",
+           "Кнопка Xbox на геймпаде перестаёт открывать панель Xbox Game Bar поверх игры.",
+           "Панель не перекрывает игру и не сворачивает её при случайном нажатии. Нагрузка не меняется.",
+           "Управление геймпадом внутри самих игр работает как раньше.")
+        .D(U + "Software\\Microsoft\\GameBar", "UseNexusForGameBarEnabled", 0));
+    add(Tw("update_noreboot", "power", Risk::Low, "Не перезагружаться автоматически при открытых программах",
+           "Windows Update не перезагружает компьютер сам, пока ты вошёл в систему. Обновления устанавливаются как обычно, а перезагрузку выбираешь ты.",
+           "Установка обновлений не прервёт игру или стрим посреди сессии.",
+           "Обновления безопасности не отключаются, но вступят в силу только после перезагрузки: не откладывай её надолго.")
+        .D(M + "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU", "NoAutoRebootWithLoggedOnUsers", 1));
+    add(Tw("svc_tablet", "debloat", Risk::Medium, "Отключить службу сенсорной клавиатуры и пера",
+           "Останавливает службу рукописного ввода и сенсорной клавиатуры.",
+           "Одной фоновой службой меньше. На FPS не влияет.",
+           "На устройствах с сенсорным экраном или пером экранная клавиатура и рукописный ввод перестанут работать.")
+        .svc({"TabletInputService"}));
     return v;
 }
 
@@ -355,6 +370,20 @@ public:
     const QList<Tweak>& all() const { return cat_; }
     int winBuild() const { return build_; }
     bool hasRecord(const QString& id) const { return recs_.contains(id); }
+
+    // Движок узнаёт у временных режимов, не они ли выставили значение (тогда это не «уже было так»)
+    void setModeProbe(std::function<bool(const QString&, const QString&)> reg, std::function<bool()> power) {
+        regProbe_ = std::move(reg);
+        powerProbe_ = std::move(power);
+    }
+    bool modeOwned(const Tweak& t) const {
+        if (!regProbe_) return false;
+        for (const RegOp& o : t.regs) if (regProbe_(o.path, o.name)) return true;
+        if (t.custom == "nagle" &&
+            regProbe_("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\", "TcpAckFrequency")) return true;
+        if (t.custom == "plan" && powerProbe_ && powerProbe_()) return true;
+        return false;
+    }
     bool rebootPending(const QString& id) const { return reboot_.contains(id); }
 
     TStatus status(const Tweak& t) const {
@@ -846,4 +875,6 @@ private:
     QString file_;
     QJsonObject recs_;
     QSet<QString> reboot_;
+    std::function<bool(const QString&, const QString&)> regProbe_;
+    std::function<bool()> powerProbe_;
 };

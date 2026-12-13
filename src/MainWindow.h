@@ -10,6 +10,7 @@
 #include "Tweaks.h"
 #include "TweaksPage.h"
 
+#include <algorithm>
 #include <memory>
 
 #include <QtWidgets>
@@ -65,6 +66,7 @@ public:
         l->addWidget(value_);
         stats_ = new QLabel(" ");
         stats_->setObjectName("sub");
+        stats_->setWordWrap(true);
         l->addWidget(stats_);
         bars_ = new BarsWidget;
         l->addWidget(bars_, 1);
@@ -86,13 +88,24 @@ public:
         else { st = "Высокий"; c = QColor("#F87171"); }
         setChip(chip_, st, c);
         value_->setText(ping >= 0 ? QString::number(ping, 'f', 0) + " мс" : QString("—"));
-        stats_->setText(QString("Джиттер %1 мс   •   Потери %2 %").arg(jitter, 0, 'f', 1).arg(loss, 0, 'f', 0));
+        if (ping >= 0) {
+            recent_.append(ping);
+            while (recent_.size() > 30) recent_.removeFirst();
+        }
+        QString line = QString("Джиттер %1 мс   •   Потери %2 %").arg(jitter, 0, 'f', 1).arg(loss, 0, 'f', 0);
+        if (!recent_.isEmpty()) {
+            double mn = recent_[0], mx = recent_[0], sum = 0;
+            for (double x : recent_) { mn = std::min(mn, x); mx = std::max(mx, x); sum += x; }
+            line += QString("\nМин %1  •  Сред %2  •  Макс %3 мс").arg(mn, 0, 'f', 0).arg(sum / recent_.size(), 0, 'f', 0).arg(mx, 0, 'f', 0);
+        }
+        stats_->setText(line);
         if (started) bars_->push(ping);
     }
 
 private:
     QLabel *chip_, *value_, *stats_;
     BarsWidget* bars_;
+    QVector<double> recent_;
 };
 
 // ---------- Главное окно ----------
@@ -143,6 +156,8 @@ public:
         pages_->addWidget(wrapScroll(buildSettings()));      // 5
 
         opt_ = std::make_unique<Optimizer>([this](const QString& m) { log(m); });
+        tweaks_->setModeProbe([this](const QString& p, const QString& n) { return opt_ && opt_->touchesReg(p, n); },
+                              [this] { return opt_ && opt_->touchesPower(); });
         buildTray();
 
         // Глобальная клавиша F8 — показать/скрыть прицел
@@ -311,12 +326,13 @@ private:
 
         adminLbl_ = tagLabel("");
         if (isElevated()) {
-            adminLbl_->setText("● ПРАВА АДМИНИСТРАТОРА: ЕСТЬ");
+            adminLbl_->setText("● АДМИНИСТРАТОР: ДА");
             adminLbl_->setStyleSheet("color:#34D399;");
         } else {
-            adminLbl_->setText("● ПРАВА АДМИНИСТРАТОРА: НЕТ");
+            adminLbl_->setText("● АДМИНИСТРАТОР: НЕТ");
             adminLbl_->setStyleSheet("color:#F59E0B;");
         }
+        adminLbl_->setToolTip("Права администратора нужны для твиков, служб и сетевых настроек");
         auto* ver = tagLabel(QString("версия %1").arg(kAppVersion));
         l->addWidget(adminLbl_);
         l->addWidget(ver);
@@ -331,11 +347,7 @@ private:
         l->setContentsMargins(30, 12, 12, 6);
         l->setSpacing(14);
         titleLbl_ = titleLabel("Мониторинг системы");
-        cpuMini_ = new GraphWidget(false);
-        cpuMini_->setFixedSize(84, 26);
-        cpuMini_->setToolTip("Загрузка процессора");
         l->addWidget(titleLbl_);
-        l->addWidget(cpuMini_);
         l->addStretch(1);
         modeLbl_ = tagLabel("режимы: выключены");
         fpsChip_ = tagLabel("FPS: Н/Д");
@@ -383,8 +395,10 @@ private:
         grid->addWidget(cpuCard_, 0, 0);
         grid->addWidget(gpuCard_, 0, 1);
         grid->addWidget(ramCard_, 0, 2);
-        grid->addWidget(netCard_, 1, 0, 1, 2);
-        grid->addWidget(pingCard_, 1, 2);
+        netCard_->setMaximumHeight(420);
+        pingCard_->setMaximumHeight(420);
+        grid->addWidget(netCard_, 1, 0, 1, 2, Qt::AlignTop);
+        grid->addWidget(pingCard_, 1, 2, Qt::AlignTop);
         for (int i = 0; i < 3; ++i) grid->setColumnStretch(i, 1);
         grid->setRowStretch(0, 0);
         grid->setRowStretch(1, 1);
@@ -671,6 +685,7 @@ private:
     }
 
     void updateButtons() {
+        if (tweaksPage_) tweaksPage_->invalidate();
         const bool f = opt_->isOn("fps"), p = opt_->isOn("ping");
         fpsBtn_->setText(f ? "ВЫКЛЮЧИТЬ РЕЖИМ FPS" : "⚡  РЕЖИМ FPS");
         pingBtn_->setText(p ? "ВЫКЛЮЧИТЬ РЕЖИМ ПИНГА" : "📶  РЕЖИМ ПИНГА");
@@ -744,9 +759,11 @@ private:
             tray_->setToolTip(QString("2RX Optimizer\nCPU %1%  •  GPU %2%  •  RAM %3%  •  пинг %4")
                                   .arg(s.cpu, 0, 'f', 0).arg(s.gpu, 0, 'f', 0).arg(s.ram, 0, 'f', 0)
                                   .arg(s.ping >= 0 ? QString::number(s.ping, 'f', 0) + " мс" : QString("—")));
+        double dt = 0;  // накопление трафика за сессию продолжается и при скрытом окне
+        if (netClock_.isValid()) dt = netClock_.restart() / 1000.0; else netClock_.start();
+        if (dt > 0 && dt < 30) { sessDown_ += s.down * dt; sessUp_ += s.up * dt; }
         if (!visibleNow) return;
 
-        cpuMini_->push(s.cpu);
         pingChip_->setText(s.ping >= 0 ? QString("ПИНГ: %1 МС").arg(s.ping, 0, 'f', 0) : QString("ПИНГ: —"));
 
         cpuCard_->value->setText(QString::number(s.cpu, 'f', 0) + " %");
@@ -765,7 +782,7 @@ private:
         ramCard_->meter->setValue(s.ram);
 
         netCard_->value->setText("↓ " + fmtRate(s.down));
-        netCard_->detail->setText("↑ " + fmtRate(s.up));
+        netCard_->detail->setText("↑ " + fmtRate(s.up) + "\nЗа сессию: ↓ " + fmtBytes(sessDown_) + "   ↑ " + fmtBytes(sessUp_));
         netCard_->graph->push(s.down, s.up);
 
         pingCard_->setValues(s.ping, s.jitter, s.loss);
@@ -848,6 +865,8 @@ private:
     // ----- данные -----
     bool engaged_ = false, quitting_ = false, hintShown_ = false;
     int intervalMs_ = 1000;
+    double sessDown_ = 0, sessUp_ = 0;
+    QElapsedTimer netClock_;
     std::unique_ptr<Optimizer> opt_;
     std::unique_ptr<TweakEngine> tweaks_;
     std::unique_ptr<CrosshairOverlay> overlay_;
@@ -864,7 +883,6 @@ private:
     CrosshairPage* xhPage_ = nullptr;
     QGridLayout* sysGrid_ = nullptr;
     WinButton* maxBtn_ = nullptr;
-    GraphWidget* cpuMini_ = nullptr;
     QLabel *titleLbl_ = nullptr, *modeLbl_ = nullptr, *fpsChip_ = nullptr, *pingChip_ = nullptr;
     QLabel *statusLbl_ = nullptr, *adminLbl_ = nullptr;
 

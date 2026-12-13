@@ -56,6 +56,21 @@ public:
     static QList<QNetworkInterface> physical() { return physicalIfaces(); }
     static QString stateDir() { return QFileInfo(pickStateFile()).absolutePath(); }
 
+    // Менял ли временный режим это значение реестра (для пометок в Tweaks Center)
+    bool touchesReg(const QString& path, const QString& name) const {
+        for (const QJsonValue& v : undo_) {
+            const QJsonObject o = v.toObject();
+            const QString t = o["t"].toString();
+            if ((t == "reg" || t == "regs") && o["name"].toString() == name && o["path"].toString().startsWith(path)) return true;
+        }
+        return false;
+    }
+    bool touchesPower() const {
+        for (const QJsonValue& v : undo_)
+            if (v.toObject()["t"].toString() == "power") return true;
+        return false;
+    }
+
     bool isOn(const QString& mode) const { return modes_.contains(mode); }
     bool hasPending() const { return !undo_.isEmpty() || !modes_.isEmpty(); }
 

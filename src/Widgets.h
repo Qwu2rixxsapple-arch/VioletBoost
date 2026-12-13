@@ -6,7 +6,7 @@
 #include "Theme.h"
 
 inline constexpr const char* kAppName = "2RX Optimizer";
-inline constexpr const char* kAppVersion = "2.1.0";
+inline constexpr const char* kAppVersion = "2.1.1";
 
 // ---------- Логотип 2RX: скруглённый значок с «X» и стрелкой ускорения ----------
 inline void drawLogo(QPainter& p, const QRectF& r) {

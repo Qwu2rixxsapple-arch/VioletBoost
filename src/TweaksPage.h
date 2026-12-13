@@ -62,19 +62,23 @@ public:
         setChip(riskChip_, t.risk == Risk::Low ? "Риск: низкий" : t.risk == Risk::Medium ? "Риск: средний" : "Риск: высокий", rc);
     }
 
-    void setState(TStatus s, bool reboot, bool failed, bool preexisting) {
+    // origin: 0 — своё изменение (можно откатить), 1 — было в системе до программы, 2 — выставил временный режим
+    void setState(TStatus s, bool reboot, bool failed, int origin) {
         status = s;
         QSignalBlocker b(sw);
         sw->setChecked(s == TStatus::On);
-        sw->setEnabled(s != TStatus::Unavailable);
+        const bool locked = (s == TStatus::On && origin != 0);
+        sw->setEnabled(s != TStatus::Unavailable && !locked);
         QString tip;
         if (failed) setChip(statusChip, "Ошибка", QColor("#F87171"));
         else if (s == TStatus::Unavailable) { setChip(statusChip, "Недоступно", QColor("#9CA3AF")); tip = "Недоступно на этом устройстве или в этой версии Windows"; }
         else if (reboot) { setChip(statusChip, "Нужна перезагрузка", QColor("#FBBF24")); tip = "Изменение вступит в силу после перезагрузки Windows"; }
-        else if (s == TStatus::On && preexisting) { setChip(statusChip, "Уже было так", QColor("#60A5FA")); tip = "Настройка была включена в системе до 2RX Optimizer, откатить её нельзя"; }
+        else if (s == TStatus::On && origin == 2) { setChip(statusChip, "Включён режимом", QColor("#A78BFA")); tip = "Значение выставил временный режим FPS или пинга. После его выключения вернётся прежнее."; }
+        else if (s == TStatus::On && origin == 1) { setChip(statusChip, "Уже было так", QColor("#60A5FA")); tip = "Настройка была включена в системе до 2RX Optimizer, откатить её нельзя"; }
         else if (s == TStatus::On) setChip(statusChip, "Активен", QColor("#34D399"));
         else setChip(statusChip, "Отключён", QColor("#A396C9"));
         statusChip->setToolTip(tip);
+        sw->setToolTip(locked ? tip : QString());
     }
 
     Tweak tw;
@@ -108,6 +112,11 @@ private:
 class TweaksPage : public QWidget {
 public:
     explicit TweaksPage(TweakEngine* e, QWidget* parent = nullptr) : QWidget(parent), eng_(e) { build(); }
+
+    // Вызывается при смене режимов: обновить сразу, если страница открыта, иначе при следующем показе
+    void invalidate() {
+        if (isVisible()) refreshAll(); else lastRefresh_.invalidate();
+    }
 
     void refreshAll() {
         QGuiApplication::setOverrideCursor(Qt::WaitCursor);
@@ -243,8 +252,9 @@ private:
 
     void updateCard(TweakCard* c, bool failed) {
         const TStatus s = eng_->status(c->tw);
-        c->setState(s, eng_->rebootPending(c->tw.id) && s != TStatus::Unavailable, failed,
-                    s == TStatus::On && !eng_->hasRecord(c->tw.id));
+        int origin = 0;
+        if (s == TStatus::On && !eng_->hasRecord(c->tw.id)) origin = eng_->modeOwned(c->tw) ? 2 : 1;
+        c->setState(s, eng_->rebootPending(c->tw.id) && s != TStatus::Unavailable, failed, origin);
         if (!isElevated() && s != TStatus::Unavailable) c->sw->setEnabled(false);
     }
 
